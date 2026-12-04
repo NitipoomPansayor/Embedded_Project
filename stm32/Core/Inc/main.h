@@ -67,6 +67,10 @@ void Error_Handler(void);
 #define LD2_GPIO_Port GPIOA
 #define US_TRIG_Pin GPIO_PIN_8
 #define US_TRIG_GPIO_Port GPIOA
+#define ESP_TX_Pin GPIO_PIN_9
+#define ESP_TX_GPIO_Port GPIOA
+#define ESP_RX_Pin GPIO_PIN_10
+#define ESP_RX_GPIO_Port GPIOA
 #define TMS_Pin GPIO_PIN_13
 #define TMS_GPIO_Port GPIOA
 #define TCK_Pin GPIO_PIN_14

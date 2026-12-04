@@ -1,0 +1,44 @@
+#ifndef APP_CONFIG_H
+#define APP_CONFIG_H
+
+/* Every tunable of the counting gate in one place (docs/system_architecture.md section 4).
+   Values marked "tune" need checking on the real hardware. */
+
+/* ---- Beam: KY-008 laser + KY-018 LDR (section 4.2) ---- */
+#define BEAM_SAMPLE_MS            10u    /* read the LDR every 10 ms */
+#define BEAM_DEBOUNCE_SAMPLES     2u     /* blocked/clear only after 2 samples in a row */
+#define BEAM_AMBIENT_PERIOD_MS    2000u  /* re-measure room light every 2 s ... */
+#define BEAM_OFF_MS               100u   /* ... with the laser off for 100 ms */
+#define BEAM_SETTLE_MS            60u    /* LDRs react slowly: wait after the laser comes back on */
+#define BEAM_AVG_SAMPLES          4u     /* ADC readings averaged for one ambient/lit level */
+#define BEAM_LIT_INIT_SAMPLES     8u     /* samples for the first lit level at boot */
+#define BEAM_LIT_EMA_SHIFT        4u     /* lit level follows unblocked readings, weight 1/16 */
+#define BEAM_MIN_GAP              200u   /* tune: min |lit - ambient| (12-bit ADC counts) to trust the beam */
+
+/* ---- Ultrasonic: HC-SR04 (section 4.3) ---- */
+#define US_PING_PERIOD_MS         60u    /* HC-SR04 minimum measurement cycle */
+#define US_ECHO_TIMEOUT_MS        25u    /* no falling edge by then = no echo (~4.3 m) */
+#define US_TRIG_PULSE_US          10u
+#define US_BASELINE_PINGS         10u    /* pings of the empty doorway at boot */
+#define US_BASELINE_MIN_VALID     5u     /* fewer valid echoes than this = ERR,US */
+#define US_BASELINE_RETRY_MS      5000u
+#define US_BLOCK_MARGIN_CM        15u    /* blocked when distance < baseline - 15 cm */
+#define US_DEBOUNCE_PINGS         2u
+
+/* ---- Direction state machine (section 4.4) ---- */
+#define DIR_TIMEOUT_MS            1500u  /* second sensor must trigger within 1.5 s (FR-3) */
+#define CLEAR_HOLD_MS             200u   /* both sensors clear this long before the next person */
+#define COUNT_MAX                 10000u
+
+/* ---- ESP32 link and app (sections 4.5 and 5) ---- */
+#define HELLO_PERIOD_MS           1000u
+#define HELLO_WINDOW_MS           5000u
+#define HEARTBEAT_MS              10000u
+#define ERR_REPEAT_MS             10000u /* repeat ERR,<code> while the fault lasts */
+#define BUTTON_DEBOUNCE_MS        50u
+
+/* Sensor trace line on the USART2 debug log every TRACE_PERIOD_MS (0 = off). */
+#define APP_DEBUG_TRACE           1
+#define TRACE_PERIOD_MS           500u
+
+#endif /* APP_CONFIG_H */

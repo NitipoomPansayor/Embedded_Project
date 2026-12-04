@@ -1,0 +1,59 @@
+#ifndef SENSOR_LOGIC_H
+#define SENSOR_LOGIC_H
+
+/* Sensor decisions without hardware access, so they are unit-tested on the PC (stm32/tests).
+   beam.c and ultrasonic.c feed them real readings. */
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* ---- Debounce: the output changes only after `need` samples in a row disagree with it ---- */
+typedef struct
+{
+  bool state;
+  uint8_t streak;
+} debounce_t;
+
+void debounce_init(debounce_t *d, bool state);
+bool debounce_update(debounce_t *d, bool raw, uint8_t need);
+
+/* ---- Beam ---- */
+/* Blocked when the reading is closer to the room-light (ambient) level than to the lit level,
+   i.e. past the midpoint. Works whether more light gives a higher or a lower ADC value. */
+bool beam_sample_blocked(uint16_t reading, uint16_t lit, uint16_t ambient);
+/* The beam can only be trusted if lit and ambient are far enough apart (else: misaligned). */
+bool beam_levels_ok(uint16_t lit, uint16_t ambient, uint16_t min_gap);
+
+/* Slow running average with integer math: value moves 1/2^shift of the way to each sample. */
+typedef struct
+{
+  uint32_t acc; /* value << shift */
+  uint8_t shift;
+} ema_t;
+
+void ema_init(ema_t *e, uint16_t value, uint8_t shift);
+void ema_add(ema_t *e, uint16_t sample);
+uint16_t ema_value(const ema_t *e);
+
+/* ---- Ultrasonic ---- */
+#define US_NO_ECHO (-1)
+
+/* HC-SR04 echo pulse width (µs) to distance (cm). */
+int32_t us_echo_to_cm(uint32_t pulse_us);
+/* Blocked when something is at least `margin_cm` closer than the empty-doorway baseline.
+   No echo (US_NO_ECHO) counts as clear. */
+bool us_sample_blocked(int32_t distance_cm, uint16_t baseline_cm, uint16_t margin_cm);
+
+typedef struct
+{
+  uint32_t sum_cm;
+  uint8_t valid;
+  uint8_t total;
+} us_baseline_t;
+
+void us_baseline_reset(us_baseline_t *b);
+void us_baseline_add(us_baseline_t *b, int32_t distance_cm);
+/* True with the average of the valid pings if at least `min_valid` of them had an echo. */
+bool us_baseline_result(const us_baseline_t *b, uint8_t min_valid, uint16_t *baseline_cm);
+
+#endif /* SENSOR_LOGIC_H */
