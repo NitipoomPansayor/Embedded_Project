@@ -110,7 +110,14 @@ Debug log (USART2, ST-LINK virtual COM port, 115200): boot and calibration resul
 - Detection pauses during the 100 ms "off" window and for 60 ms after the laser comes back on (the LDR is slow to rise). The blocked state holds its last value meanwhile. The off window never starts while the beam is blocked, not even on the first (not yet debounced) blocked sample, so it can't cut into a crossing.
 - **Stuck recovery:** if the beam stays "blocked" for more than **4 s** (`BEAM_STUCK_MS`, longer than any crossing), the room light has most likely changed so the unbroken beam now reads past the old midpoint (e.g. lights switched off). The STM32 then re-measures ambient anyway and re-learns the lit level from scratch. If someone really stands in the beam, the new gap comes out too small: the beam reports misaligned (`ERR,BEAM`, counting paused) and recovers within about half a second once they step away.
 
-The ADC direction (whether more light gives a higher or lower value) depends on the KY-018 wiring **(verify)**. Use the difference |lit − ambient| so the code works either way.
+The ADC direction (whether more light gives a higher or lower value) depends on the KY-018 wiring. Use the difference |lit − ambient| so the code works either way. (On the team's board, more light gives a *lower* value: about 70 with the laser on the LDR, about 1350 with room light only.)
+
+**Always-on laser mode** (`BEAM_LASER_SWITCHED 0` in `app_config.h`, the current setting): the team has no transistor yet, so the laser is wired straight to 5 V and GND and the STM32 can't switch it off. Then:
+- There is no ambient measurement. At boot the STM32 learns the lit level (laser on the LDR, doorway clear).
+- **Blocked** = the reading is at least `BEAM_BLOCK_DELTA` (300 ADC counts, **tune**) away from the lit level, for 2 samples in a row. Small drifts (room light) are followed by the lit level.
+- Blocked for more than 4 s: the current reading becomes the new lit level (room light changed for good). The old level is remembered, so if the reading returns to it (someone who stood in the beam steps away), it is restored at once.
+- Misalignment can't be detected (no `ERR,BEAM`), and `amb` in the trace shows the last reading while blocked instead of room light.
+- This weakens FR-5 (the laser is no longer an MCU-controlled actuator). With an NPN transistor fitted (§3.4), set `BEAM_LASER_SWITCHED 1` to return to the switched design.
 
 ### 4.3 Ultrasonic
 - Ping every **60 ms** (HC-SR04 minimum cycle). Non-blocking: one loop pass sends the 10 µs trigger, later passes pick up the echo or give up after the timeout.

@@ -5,6 +5,17 @@
    Values marked "tune" need checking on the real hardware. */
 
 /* ---- Beam: KY-008 laser + KY-018 LDR (section 4.2) ---- */
+/* How the laser is wired:
+   1 = switched: laser powered from 5 V through an NPN transistor driven by PB5. The STM32 turns
+       it off every 2 s to measure room light (ambient), as in the design (FR-5).
+   0 = always on: laser wired straight to 5 V and GND (no transistor). The STM32 can't turn it
+       off, so it learns the "laser on the LDR" level and calls the beam blocked when the reading
+       moves BEAM_BLOCK_DELTA away from it. */
+#ifndef BEAM_LASER_SWITCHED
+#define BEAM_LASER_SWITCHED       0
+#endif
+#define BEAM_BLOCK_DELTA          300u   /* tune (always-on mode): ADC counts away from the lit level = blocked */
+
 #define BEAM_SAMPLE_MS            10u    /* read the LDR every 10 ms */
 #define BEAM_DEBOUNCE_SAMPLES     2u     /* blocked/clear only after 2 samples in a row */
 #define BEAM_AMBIENT_PERIOD_MS    2000u  /* re-measure room light every 2 s ... */

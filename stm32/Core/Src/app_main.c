@@ -240,9 +240,14 @@ void app_loop(void)
     case APP_CALIBRATING:
       if (beam_ready() && (us_ready() || us_error()))
       {
+#if BEAM_LASER_SWITCHED
         debug_log("calibrated: lit=%u ambient=%u%s, baseline=%ucm%s", beam_lit(), beam_ambient(),
                   beam_misaligned() ? " (MISALIGNED)" : "", us_baseline_cm(),
                   us_error() ? " (NO ECHO)" : "");
+#else
+        debug_log("calibrated: lit=%u (laser always on, blocked = %u+ away), baseline=%ucm%s", beam_lit(),
+                  (unsigned)BEAM_BLOCK_DELTA, us_baseline_cm(), us_error() ? " (NO ECHO)" : "");
+#endif
         if (count_restored)
         {
           phase = APP_RUNNING; /* already got SET during calibration: skip the HELLO wait */
