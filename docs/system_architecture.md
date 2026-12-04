@@ -115,7 +115,7 @@ The ADC direction (whether more light gives a higher or lower value) depends on 
 - Ping every **60 ms** (HC-SR04 minimum cycle). Non-blocking: one loop pass sends the 10 µs trigger, later passes pick up the echo or give up after the timeout.
 - Echo pulse width is measured with TIM3 input capture at a 1 µs tick; distance (cm) ≈ µs / 58. The channel waits for the rising edge, then the ISR switches it to falling (and back), so the edge type comes from the ISR state rather than a pin read. The state is reset before every ping.
 - At boot, average 10 pings of the empty doorway → **baseline**. If fewer than 5 of them have an echo, send `ERR,US` (and every 10 s) and retry every 5 s; counting waits for a baseline.
-- **Blocked** when distance < baseline − 15 cm for **2 pings in a row**. No echo (timeout ~25 ms) counts as "not blocked".
+- **Blocked** when distance < baseline − 15 cm for **2 pings in a row**. No echo (timeout 25 ms) counts as "not blocked". So does an echo width outside the HC-SR04’s 2–400 cm range (116–23200 µs), which can only be a glitch.
 
 ### 4.4 Direction state machine
 ```
