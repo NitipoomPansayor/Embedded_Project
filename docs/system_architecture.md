@@ -212,35 +212,35 @@ STM32: CNT,5,SYNC
 ```
 Room status is **computed on the website** from `count` and `capacity` and is not stored.
 
-### 7.2 Security rules (sketch, finalize in `web/database.rules.json`)
-```jsonc
-{
-  "rules": {
-    "rooms": {
-      ".read": true,
-      "$roomId": {
-        ".write": "auth != null && root.child('admins').child(auth.uid).val() === true",
-        "count":     { ".write": "auth != null && root.child('devices').child(auth.uid).val() === $roomId",
-                       ".validate": "newData.isNumber() && newData.val() >= 0" },
-        "lastEvent": { ".write": "auth != null && root.child('devices').child(auth.uid).val() === $roomId" },
-        "updatedAt": { ".write": "auth != null && root.child('devices').child(auth.uid).val() === $roomId" },
-        "lastSeen":  { ".write": "auth != null && root.child('devices').child(auth.uid).val() === $roomId" },
-        "command":   { ".write": "auth != null && root.child('devices').child(auth.uid).val() === $roomId && !newData.exists()" }
-      }
-    },
-    "admins":  { ".read": false, ".write": false },
-    "devices": { ".read": false, ".write": false }
-  }
-}
-```
-`admins` and `devices` entries are added by hand in the Firebase console.
+### 7.2 Security rules
+The rules are in [`web/database.rules.json`](../web/database.rules.json) and tested against the emulator in `web/tests/rules.test.ts` (`npm run test:rules`). "Admin" = `/admins/<uid>` is `true`; "device of the room" = `/devices/<uid>` equals the room id.
+
+| Path | Read | Write |
+| ---- | ---- | ----- |
+| `rooms` | anyone | — |
+| `rooms/<id>` (whole room) | | admin, **delete only** |
+| `name`, `capacity` | | admin. Room ids are `a-z 0-9 -`, max 32; a room is created by writing `name` + `capacity` together |
+| `command` | | admin (room must exist); its device may only delete it |
+| `count`, `lastEvent`, `updatedAt`, `lastSeen` | | that room's device only, and only while the room exists |
+| `admins/<uid>` | that user (so the website can tell if they are an admin) | — |
+| `devices` | — | — |
+
+RTDB write rules cascade (a grant on a parent can't be taken back on a child), so admins get **no** write on the whole room except a delete. That is what keeps admins from writing `count` directly (FR-20). Values are validated: whole numbers ≥ 0, `lastEvent` one of `IN|OUT|SET|BTN|SYNC`, timestamps not in the future, no unknown fields.
+
+`admins` and `devices` entries are added by hand in the Firebase console (see `web/README.md`).
+
+Project: `people-counting-gate`, Realtime Database in **asia-southeast1**.
 
 ## 8. Website
 
-- **Dashboard `/`** (public): grid of room cards. Each card shows the name, big `count / capacity`, a status chip (Empty = grey, Available = green, Full = red), "updated X s ago", and an **Offline** badge if `now − lastSeen > 60 s`. Live via `onValue('/rooms')`.
-- **Admin `/admin`** (Firebase Auth email/password, must be in `/admins`): add room (id + name), rename, set capacity, set/reset count (writes `command`).
+React + Vite + TypeScript, Tailwind CSS, React Router. Setup and commands: [`web/README.md`](../web/README.md).
+
+- **Dashboard `/`** (public): grid of room cards (1 column on phones, 2–3 wider). Each card shows the name, big `count / capacity`, a status chip (Empty = outlined grey, Available = green, Full = red), a fill bar, and "updated X ago". If `now − lastSeen > 60 s` (or the device was never seen) the chip becomes **Offline**, the count turns grey and the card says when the device was last seen. A line above the cards sums the people in online rooms. Live via `onValue('/rooms')`.
+- **Time:** `now` is the Firebase server time (local clock + `.info/serverTimeOffset`), so a phone with a wrong clock still shows Offline correctly.
+- **Admin `/admin`** (Firebase Auth email/password, must be in `/admins`): add a room (name, id, capacity; the id is filled in from the name), rename, set capacity, correct or reset the count (writes `command`; shows "Waiting for the device…" until the device deletes it), delete a room (two-step confirm). A signed-in non-admin sees their user ID to give to the project owner. The admin page and Firebase Auth are lazy-loaded, so the public dashboard downloads less.
 - Firebase web config comes from `web/.env` (`VITE_FIREBASE_*`), with `web/.env.example` committed.
-- Deploy: `npm run build` → `firebase deploy` (Hosting + database rules).
+- **Local demo:** `npm run dev:emulators` runs the site against the Firebase emulators with demo rooms and a simulated device (heartbeat + applies `command`), no real project needed.
+- Deploy: `npm run deploy` (build → Firebase Hosting + database rules).
 
 ## 9. Repository layout (target)
 
