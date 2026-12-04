@@ -184,8 +184,92 @@ static void beam_tracker_person_standing_in_beam(void)
   CHECK(!beam_tracker_blocked(&t));
 }
 
+/* ---- Always-on laser (BEAM_LASER_SWITCHED 0) ----
+   Numbers from the real board: ~70 with the laser on the LDR, ~1350 with the beam broken. */
+
+static void always_on_never_turns_laser_off(void)
+{
+  beam_tracker_t t;
+  beam_tracker_init_always_on(&t, 70, 0);
+  CHECK_EQ(feed_beam(&t, 72, 10, 10000), 0);        /* no ambient window, ever */
+  CHECK(beam_tracker_aligned(&t));
+  CHECK(!beam_tracker_blocked(&t));
+}
+
+static void always_on_detects_a_crossing(void)
+{
+  beam_tracker_t t;
+  beam_tracker_init_always_on(&t, 70, 0);
+  feed_beam(&t, 72, 10, 500);
+  beam_tracker_sample(&t, 1350, 500);
+  CHECK(!beam_tracker_blocked(&t));                  /* one sample is not enough */
+  beam_tracker_sample(&t, 1340, 510);
+  CHECK(beam_tracker_blocked(&t));
+  CHECK_EQ(beam_tracker_lit(&t), 72);                /* the shadow is not learned as lit */
+  CHECK(beam_tracker_dark(&t) >= 1300);              /* shown as "amb" in the trace */
+  feed_beam(&t, 1350, 520, 1100);
+  feed_beam(&t, 71, 1100, 1200);
+  CHECK(!beam_tracker_blocked(&t));
+}
+
+static void always_on_other_adc_direction(void)
+{
+  beam_tracker_t t;
+  beam_tracker_init_always_on(&t, 3000, 0);          /* LDR wired the other way */
+  feed_beam(&t, 900, 10, 100);
+  CHECK(beam_tracker_blocked(&t));
+}
+
+static void always_on_ignores_small_changes(void)
+{
+  beam_tracker_t t;
+  beam_tracker_init_always_on(&t, 70, 0);
+  CHECK_EQ(feed_beam(&t, 70 + BEAM_BLOCK_DELTA - 50, 10, 3000), 0);
+  CHECK(!beam_tracker_blocked(&t));                  /* room light shifted the reading a bit */
+  CHECK(beam_tracker_lit(&t) > 70 + 100);            /* and the lit level followed it */
+}
+
+/* A lasting jump (room lights changed) is re-learned as the new lit level after BEAM_STUCK_MS. */
+static void always_on_relearns_after_lights_change(void)
+{
+  beam_tracker_t t;
+  beam_tracker_init_always_on(&t, 70, 0);
+  feed_beam(&t, 70, 10, 1000);
+  feed_beam(&t, 600, 1000, 1000 + BEAM_STUCK_MS - 100);
+  CHECK(beam_tracker_blocked(&t));                   /* looks like a crossing at first */
+  feed_beam(&t, 600, 1000 + BEAM_STUCK_MS - 100, 1000 + BEAM_STUCK_MS + 100);
+  CHECK(!beam_tracker_blocked(&t));                  /* then accepted as the new normal */
+  CHECK_EQ(beam_tracker_lit(&t), 600);
+  feed_beam(&t, 1400, 6000, 6100);                   /* a person still blocks it */
+  CHECK(beam_tracker_blocked(&t));
+}
+
+/* Someone stands in the beam > BEAM_STUCK_MS: re-learned, but restored at once when they leave,
+   so the moment they step away is not another 4 s false "blocked". */
+static void always_on_person_standing_then_leaving(void)
+{
+  beam_tracker_t t;
+  beam_tracker_init_always_on(&t, 70, 0);
+  feed_beam(&t, 70, 10, 500);
+  feed_beam(&t, 1350, 500, 500 + BEAM_STUCK_MS + 200);
+  CHECK(!beam_tracker_blocked(&t));                  /* re-learned while they stand there */
+  beam_tracker_sample(&t, 72, 5000);                 /* they step away */
+  CHECK(!beam_tracker_blocked(&t));
+  CHECK_EQ(beam_tracker_lit(&t), 70);                /* old lit level restored */
+  feed_beam(&t, 72, 5010, 5500);
+  CHECK(!beam_tracker_blocked(&t));
+  feed_beam(&t, 1350, 5500, 5600);                   /* next person detected normally */
+  CHECK(beam_tracker_blocked(&t));
+}
+
 void test_sensor_logic(void)
 {
+  RUN(always_on_never_turns_laser_off);
+  RUN(always_on_detects_a_crossing);
+  RUN(always_on_other_adc_direction);
+  RUN(always_on_ignores_small_changes);
+  RUN(always_on_relearns_after_lights_change);
+  RUN(always_on_person_standing_then_leaving);
   RUN(beam_tracker_periodic_ambient);
   RUN(beam_tracker_normal_crossing);
   RUN(beam_tracker_no_ambient_on_first_blocked_sample);

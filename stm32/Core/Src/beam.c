@@ -66,8 +66,16 @@ void beam_init(uint32_t now_ms)
 {
   ready = false;
   last_raw = 0;
+  boot_ambient = 0;
+#if BEAM_LASER_SWITCHED
   laser(false);
   enter(PH_AMBIENT, now_ms);
+#else
+  /* Laser wired to 5 V: it is already on and can't be switched off, so there is no ambient
+     measurement. Go straight to learning the lit level. */
+  laser(true);
+  enter(PH_SETTLE, now_ms);
+#endif
 }
 
 void beam_update(uint32_t now_ms)
@@ -123,7 +131,11 @@ void beam_update(uint32_t now_ms)
           }
           else
           {
+#if BEAM_LASER_SWITCHED
             beam_tracker_init(&tracker, boot_ambient, lit, now_ms);
+#else
+            beam_tracker_init_always_on(&tracker, lit, now_ms);
+#endif
             ready = true;
           }
           enter(PH_RUN, now_ms);
@@ -176,5 +188,11 @@ uint16_t beam_lit(void)
 
 uint16_t beam_ambient(void)
 {
+#if BEAM_LASER_SWITCHED
   return ready ? tracker.ambient : boot_ambient;
+#else
+  /* No laser-off reading exists: show the last reading while blocked (0 until the first one),
+     which is what a "beam broken" reading looks like on this board. */
+  return ready ? beam_tracker_dark(&tracker) : 0;
+#endif
 }

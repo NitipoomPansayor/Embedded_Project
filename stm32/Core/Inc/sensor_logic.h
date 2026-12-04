@@ -52,9 +52,20 @@ typedef struct
   uint32_t last_ambient_ms;
   uint32_t blocked_since_ms;
   bool relearn_lit; /* re-learn the lit level after the next ambient measurement */
+  /* Always-on laser mode (BEAM_LASER_SWITCHED 0) */
+  bool always_on;
+  bool have_old_lit; /* lit level before a stuck re-learn, restored if readings come back to it */
+  uint16_t old_lit;
+  uint16_t dark;     /* last reading while blocked (shown as "amb" in the trace), 0 = none yet */
 } beam_tracker_t;
 
+/* Switched laser: ambient measured with the laser off, lit with it on. */
 void beam_tracker_init(beam_tracker_t *t, uint16_t ambient, uint16_t lit, uint32_t now_ms);
+/* Always-on laser: only the lit level is known. sample() then never asks for an ambient
+   measurement, blocked = the reading is BEAM_BLOCK_DELTA or more away from lit, and the beam is
+   always considered aligned. */
+void beam_tracker_init_always_on(beam_tracker_t *t, uint16_t lit, uint32_t now_ms);
+uint16_t beam_tracker_dark(const beam_tracker_t *t);
 beam_action_t beam_tracker_sample(beam_tracker_t *t, uint16_t reading, uint32_t now_ms);
 /* Result of the laser-off window. */
 void beam_tracker_set_ambient(beam_tracker_t *t, uint16_t ambient, uint32_t now_ms);

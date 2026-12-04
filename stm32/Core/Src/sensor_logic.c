@@ -110,10 +110,70 @@ void beam_tracker_init(beam_tracker_t *t, uint16_t ambient, uint16_t lit, uint32
   t->last_ambient_ms = now_ms;
   t->blocked_since_ms = now_ms;
   t->relearn_lit = false;
+  t->always_on = false;
+  t->have_old_lit = false;
+  t->old_lit = lit;
+  t->dark = 0;
+}
+
+void beam_tracker_init_always_on(beam_tracker_t *t, uint16_t lit, uint32_t now_ms)
+{
+  beam_tracker_init(t, lit, lit, now_ms);
+  t->always_on = true;
+}
+
+static uint16_t absdiff16(uint16_t a, uint16_t b)
+{
+  return (a > b) ? (uint16_t)(a - b) : (uint16_t)(b - a);
+}
+
+/* Always-on laser: there is no "laser off" reading, so compare against the lit level only. */
+static beam_action_t sample_always_on(beam_tracker_t *t, uint16_t reading, uint32_t now_ms)
+{
+  /* Back at the level from before a stuck re-learn: whoever stood in the beam has left. Restore
+     it at once instead of seeing the unbroken beam as "blocked" for another BEAM_STUCK_MS. */
+  if (t->have_old_lit && absdiff16(reading, t->old_lit) < BEAM_BLOCK_DELTA / 2u)
+  {
+    ema_init(&t->lit, t->old_lit, BEAM_LIT_EMA_SHIFT);
+    t->have_old_lit = false;
+    debounce_init(&t->blocked, false);
+  }
+
+  uint16_t lit = ema_value(&t->lit);
+  bool raw_blocked = absdiff16(reading, lit) >= BEAM_BLOCK_DELTA;
+  bool was_blocked = t->blocked.state;
+  bool now_blocked = debounce_update(&t->blocked, raw_blocked, BEAM_DEBOUNCE_SAMPLES);
+  if (now_blocked && !was_blocked)
+  {
+    t->blocked_since_ms = now_ms;
+  }
+  if (raw_blocked)
+  {
+    t->dark = reading;
+  }
+  else if (!now_blocked)
+  {
+    ema_add(&t->lit, reading); /* follow slow drift (room light) on an unbroken beam */
+  }
+
+  /* "Blocked" for longer than any crossing: most likely the room light changed for good. Accept
+     the current reading as the new lit level, but remember the old one (see above). */
+  if (now_blocked && (now_ms - t->blocked_since_ms) >= BEAM_STUCK_MS)
+  {
+    t->old_lit = lit;
+    t->have_old_lit = true;
+    ema_init(&t->lit, reading, BEAM_LIT_EMA_SHIFT);
+    debounce_init(&t->blocked, false);
+  }
+  return BEAM_ACTION_NONE; /* the laser can't be switched off, so never measure ambient */
 }
 
 beam_action_t beam_tracker_sample(beam_tracker_t *t, uint16_t reading, uint32_t now_ms)
 {
+  if (t->always_on)
+  {
+    return sample_always_on(t, reading, now_ms);
+  }
   bool aligned = beam_tracker_aligned(t);
   bool raw_blocked = aligned && beam_sample_blocked(reading, ema_value(&t->lit), t->ambient);
   bool was_blocked = t->blocked.state;
@@ -174,10 +234,19 @@ bool beam_tracker_blocked(const beam_tracker_t *t)
 
 bool beam_tracker_aligned(const beam_tracker_t *t)
 {
+  if (t->always_on)
+  {
+    return true; /* no laser-off reading to compare with, so misalignment can't be detected */
+  }
   return beam_levels_ok(ema_value(&t->lit), t->ambient, BEAM_MIN_GAP);
 }
 
 uint16_t beam_tracker_lit(const beam_tracker_t *t)
 {
   return ema_value(&t->lit);
+}
+
+uint16_t beam_tracker_dark(const beam_tracker_t *t)
+{
+  return t->dark;
 }
