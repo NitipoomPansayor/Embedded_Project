@@ -127,6 +127,35 @@ void test_restore_value() {
   TEST_ASSERT_TRUE(parseRestoreValue(nullptr, &c) == RestoreValue::Invalid);
 }
 
+void test_next_sns_room() {
+  StmMessage m;
+  TEST_ASSERT_TRUE(parseStm("NEXT", &m));
+  TEST_ASSERT_TRUE(m.type == StmMessage::Type::Next);
+  TEST_ASSERT_TRUE(parseStm("SNS,3000,C,30,C", &m));
+  TEST_ASSERT_TRUE(m.type == StmMessage::Type::Sns);
+  TEST_ASSERT_EQUAL(3000, m.sensors.ldr);
+  TEST_ASSERT_EQUAL('C', m.sensors.ldrState);
+  TEST_ASSERT_EQUAL(30, m.sensors.cm);
+  TEST_ASSERT_EQUAL('C', m.sensors.usState);
+  TEST_ASSERT_TRUE(parseStm("SNS,70,B,-1,E", &m));
+  TEST_ASSERT_EQUAL(-1, m.sensors.cm);
+  TEST_ASSERT_EQUAL('E', m.sensors.usState);
+  TEST_ASSERT_TRUE(parseStm("SNS,4095,M,999,B", &m));
+  const char* bad[] = {"NEXT,1", "SNS", "SNS,3000,C,30", "SNS,4096,C,30,C", "SNS,3000,X,30,C",
+                       "SNS,3000,C,30,M", "SNS,3000,C,-2,C", "SNS,3000,C,1000,C", "SNS,3000,C,30,C,",
+                       "SNS,3000,CC,30,C", "SNS,,C,30,C"};
+  for (const char* s : bad) TEST_ASSERT_FALSE_MESSAGE(parseStm(s, &m), s);
+  char out[16];
+  TEST_ASSERT_EQUAL(7, formatRoom(out, sizeof out, 2));
+  TEST_ASSERT_EQUAL_STRING("ROOM,2\n", out);
+  TEST_ASSERT_EQUAL(0, formatRoom(out, sizeof out, 0));
+  TEST_ASSERT_EQUAL(0, formatRoom(out, sizeof out, 10));
+  TEST_ASSERT_EQUAL_STRING("blocked", sensorStateName('B'));
+  TEST_ASSERT_EQUAL_STRING("noecho", sensorStateName('E'));
+  TEST_ASSERT_EQUAL_STRING("misaligned", sensorStateName('M'));
+  TEST_ASSERT_EQUAL_STRING("clear", sensorStateName('C'));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_assembler);
@@ -136,5 +165,6 @@ int main() {
   RUN_TEST(test_command_json);
   RUN_TEST(test_parse_number);
   RUN_TEST(test_restore_value);
+  RUN_TEST(test_next_sns_room);
   return UNITY_END();
 }

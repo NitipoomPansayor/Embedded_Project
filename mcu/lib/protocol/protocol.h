@@ -26,12 +26,25 @@ class LineAssembler {
 enum class Reason : uint8_t { In, Out, Set, Btn, Sync };
 enum class ErrCode : uint8_t { Beam, Us };
 
+// Sensor snapshot from SNS,<ldr>,<l>,<cm>,<u>. States: 'C' clear, 'B' blocked,
+// 'M' misaligned (beam only), 'E' no echo (ultrasonic only).
+struct Sensors {
+  uint16_t ldr = 0;
+  char ldrState = 'C';
+  int16_t cm = -1;  // -1 = no echo
+  char usState = 'C';
+};
+
 struct StmMessage {
-  enum class Type : uint8_t { Hello, Cnt, Err } type;
+  enum class Type : uint8_t { Hello, Cnt, Err, Next, Sns } type;
   uint16_t count = 0;        // Cnt
   Reason reason = Reason::Sync;  // Cnt
   ErrCode err = ErrCode::Beam;   // Err
+  Sensors sensors;               // Sns
 };
+
+// "clear" / "blocked" / "misaligned" / "noecho" as written to Firebase rooms/<id>/sensors.
+const char* sensorStateName(char state);
 
 // STM32 -> ESP32: HELLO, CNT,<n>,<reason>, ERR,<code>. False for anything else.
 bool parseStm(const char* line, StmMessage* msg);
@@ -40,6 +53,8 @@ bool parseStm(const char* line, StmMessage* msg);
 size_t formatSet(char* out, size_t size, uint16_t count);
 size_t formatCap(char* out, size_t size, uint16_t capacity);
 size_t formatGet(char* out, size_t size);
+// ROOM,<k>: the gate now counts room number k (1-based) of the ESP32's room list.
+size_t formatRoom(char* out, size_t size, size_t k);
 
 // "IN", "OUT", ... as written to Firebase `lastEvent`.
 const char* reasonName(Reason r);

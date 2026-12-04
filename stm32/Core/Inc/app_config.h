@@ -51,6 +51,10 @@
 #define HEARTBEAT_MS              10000u
 #define ERR_REPEAT_MS             10000u /* repeat ERR,<code> while the fault lasts */
 #define BUTTON_DEBOUNCE_MS        50u
+#define BUTTON_LONG_MS            2000u  /* B1 held this long = reset the count; shorter = next room */
+#define SWITCH_TIMEOUT_MS         5000u  /* after NEXT, wait this long for the new room's SET */
+#define SNS_PERIOD_MS             1000u  /* sensor snapshot (SNS) to the ESP32; also sent on any change */
+#define ROOM_BLINK_MS             250u   /* LD2 blink on/off time when showing the active room number */
 
 /* Sensor trace line on the USART2 debug log every TRACE_PERIOD_MS (0 = off). Each line blocks
    the loop for ~7 ms, so set it to 0 when measuring counting accuracy (NFR-2). */

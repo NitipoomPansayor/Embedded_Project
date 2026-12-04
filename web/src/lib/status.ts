@@ -1,4 +1,4 @@
-import type { Occupancy, Room, RoomData, RoomStatus } from './types'
+import type { Occupancy, Room, RoomData, RoomSensors, RoomStatus } from './types'
 
 /** A room whose device has not been seen for longer than this is Offline (FR-17). */
 export const OFFLINE_AFTER_MS = 60_000
@@ -8,6 +8,21 @@ export const MAX_CAPACITY = 10_000
 
 function asNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+const LDR_STATES = ['clear', 'blocked', 'misaligned'] as const
+const US_STATES = ['clear', 'blocked', 'noecho'] as const
+
+/** The sensor snapshot if it is complete and well-formed, otherwise undefined (not shown). */
+export function toSensors(value: unknown): RoomSensors | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const v = value as Record<string, unknown>
+  const ldr = asNumber(v.ldr)
+  const us = asNumber(v.us)
+  const ldrState = LDR_STATES.find((s) => s === v.ldrState)
+  const usState = US_STATES.find((s) => s === v.usState)
+  if (ldr === undefined || us === undefined || !ldrState || !usState) return undefined
+  return { ldr, ldrState, us, usState, at: asNumber(v.at) }
 }
 
 /** Turns the /rooms snapshot into a list sorted by name, with safe defaults for missing fields. */
@@ -24,6 +39,7 @@ export function toRooms(value: unknown): Room[] {
       lastSeen: asNumber(data?.lastSeen),
       command:
         data?.command && typeof data.command.value === 'number' ? data.command : undefined,
+      sensors: toSensors(data?.sensors),
     }))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
 }

@@ -85,7 +85,8 @@ CubeMX-generated files stay as they are; our code goes in **USER CODE** blocks a
 
 | File (in `stm32/Core/Src`, header in `Core/Inc`) | Job | Depends on HAL? |
 | ------------------------------------------------- | --- | --------------- |
-| `app_main.c` | `app_init()` / `app_loop()` called from `main.c` USER CODE blocks: boot sequence, scheduling, protocol handling, B1 reset (polled, 50 ms debounce), LD2, `ERR` reporting, debug trace | yes |
+| `app_main.c` | `app_init()` / `app_loop()` called from `main.c` USER CODE blocks: boot sequence, scheduling, protocol handling, B1 (polled: short press = `NEXT` room, hold 2 s = reset), room switching, `SNS` sensor snapshots, LD2 (full indicator; blinks k times after `ROOM,k`), `ERR` reporting, debug trace | yes |
+| `button.c` | B1 press classifier: debounced short press vs. 2 s hold | **no** |
 | `app_config.h` | Every tunable (timings, thresholds, margins) in one place | no |
 | `beam.c` | Laser on/off cycle, ADC read, lit/ambient levels → `beam_blocked()`, `beam_misaligned()` | yes |
 | `ultrasonic.c` | Non-blocking ping, echo capture ISR, baseline → `us_blocked()`, `us_error()` | yes |
@@ -158,9 +159,12 @@ UART, **115200 8N1**, ASCII lines ending in `\n` (ignore `\r`). Max 32 character
 | STM32 → ESP32 | `HELLO` | STM32 just booted, asking for its last count |
 | STM32 → ESP32 | `CNT,<n>,<reason>` | Current count. `reason` = `IN`, `OUT`, `SET`, `BTN`, `SYNC` |
 | STM32 → ESP32 | `ERR,<code>` | Sensor problem: `BEAM` (beam not aligned), `US` (no ultrasonic echo at baseline) |
-| ESP32 → STM32 | `SET,<n>` | Set count to n (restore after boot, or admin correction) |
+| STM32 → ESP32 | `NEXT` | B1 short press: switch the gate to the next room. The STM32 pauses counting until the new room's `SET` (5 s timeout) |
+| STM32 → ESP32 | `SNS,<ldr>,<l>,<cm>,<u>` | Sensor snapshot for the dashboard, every 1 s and on any status change. `l` = `C` clear / `B` blocked / `M` misaligned; `cm` = -1 for no echo; `u` = `C` / `B` / `E` (no echo). Example `SNS,3000,C,30,C` |
+| ESP32 → STM32 | `SET,<n>` | Set count to n (restore after boot or a room switch, or admin correction) |
 | ESP32 → STM32 | `CAP,<n>` | Room capacity (0 = not set). Used for LD2 |
-| ESP32 → STM32 | `GET` | Ask for the current count. STM32 replies `CNT,<n>,SYNC` |
+| ESP32 → STM32 | `GET` | Ask for the current count. STM32 replies `CNT,<n>,SYNC` (only once it is counting; ignored while booting) |
+| ESP32 → STM32 | `ROOM,<k>` | The gate now counts room number k (1–9) of the ESP32's list. LD2 blinks k times |
 
 Example:
 ```
@@ -170,14 +174,21 @@ ESP32: CAP,30
 STM32: CNT,4,SET
 STM32: CNT,5,IN
 STM32: CNT,5,SYNC
+STM32: NEXT            (B1 short press)
+ESP32: ROOM,2
+ESP32: SET,0           (room 2's count)
+ESP32: CAP,20
+STM32: CNT,0,SET
 ```
 
 **Any change to this table must be made in the STM32 code, the ESP32 code and this file in the same commit.**
 
 ## 6. ESP32 firmware
 
-- Settings in `mcu/include/secrets.h` (gitignored), copied from `secrets.example.h`: WiFi SSID/password, Firebase API key, database URL, device account email/password, `ROOM_ID`.
-- Signs in with its own **device account**. Its uid is mapped to one room in `/devices`.
+- Settings in `mcu/include/secrets.h` (gitignored), copied from `secrets.example.h`: WiFi SSID/password, Firebase API key, database URL, device account email/password, and `ROOM_IDS`, the rooms this gate can count (1–9, in B1 order).
+- Signs in with its own **device account**, which `/devices/<uid>` allows in each of those rooms.
+- **One gate, several rooms:** the gate counts one room at a time. `NEXT` (B1 short press) moves to the next room in `ROOM_IDS`, wrapping round: the ESP32 waits until the old room's last count is saved, moves the `capacity`/`command` streams, reads the new room's count and replies `ROOM,<k>`, `SET,<n>`, `CAP,<n>` (like a restore). The active room is kept in flash (NVS), so an ESP32 reboot stays on it. `NEXT` is ignored while Firebase is not ready. The room left behind gets no more `lastSeen`, so the dashboard shows it Offline after 60 s.
+- **Sensor status (`SNS`):** written to `rooms/<id>/sensors` of the active room, at most once a second, or at once when a status changes. Not written before a restore or switch completes.
 - Board: generic ESP32-S3 with a 4 MB flash layout (works on any S3 module); flashed and logged through its UART/COM USB port. Library: FirebaseClient 2.2.13 (async, non-blocking).
 - On boot: connect WiFi + Firebase → send `CAP` and `GET` to the STM32 (the STM32 may still be running).
 - On `HELLO` from the STM32: read `/rooms/<ROOM_ID>/count` and reply `SET,<n>` and `CAP,<capacity>` (`SET` only in reply to `HELLO` or a `command`; only a `null` count, i.e. a new room, gets `SET,0`; any other unexpected reply counts as a failed read and is retried, never `SET,0`). If `HELLO` arrives before Firebase is ready (both boards powered on together, WiFi takes longer than the STM32's 5 s window), the ESP32 remembers it and replies once Firebase is ready. Until then it doesn't write the STM32's counts, so the STM32's fresh 0 can't overwrite the real count. People counted in that gap are lost (seconds, at boot).
@@ -203,17 +214,22 @@ STM32: CNT,5,SYNC
       "lastEvent": "IN",       // IN | OUT | SET | BTN | SYNC
       "updatedAt": 1763000000000,  // server timestamp of last count change
       "lastSeen": 1763000005000,   // server timestamp of last heartbeat
-      "command": { "type": "setCount", "value": 0 }  // optional, written by admin, deleted by device
+      "command": { "type": "setCount", "value": 0 },  // optional, written by admin, deleted by device
+      "sensors": {                 // written by the device about once a second
+        "ldr": 3000, "ldrState": "clear",        // clear | blocked | misaligned
+        "us": 30,    "usState": "clear",         // cm, -1 = no echo; clear | blocked | noecho
+        "at": 1763000005000                       // server timestamp
+      }
     }
   },
   "admins":  { "<adminUid>": true },
-  "devices": { "<deviceUid>": "room-101" }
+  "devices": { "<deviceUid>": { "room-101": true, "room-102": true, "room-103": true } }  // rooms the device may write
 }
 ```
 Room status is **computed on the website** from `count` and `capacity` and is not stored.
 
 ### 7.2 Security rules
-The rules are in [`web/database.rules.json`](../web/database.rules.json) and tested against the emulator in `web/tests/rules.test.ts` (`npm run test:rules`). "Admin" = `/admins/<uid>` is `true`; "device of the room" = `/devices/<uid>` equals the room id.
+The rules are in [`web/database.rules.json`](../web/database.rules.json) and tested against the emulator in `web/tests/rules.test.ts` (`npm run test:rules`). "Admin" = `/admins/<uid>` is `true`; "device of the room" = `/devices/<uid>/<roomId>` is `true` (one device may list several rooms).
 
 | Path | Read | Write |
 | ---- | ---- | ----- |
@@ -221,11 +237,11 @@ The rules are in [`web/database.rules.json`](../web/database.rules.json) and tes
 | `rooms/<id>` (whole room) | | admin, **delete only** |
 | `name`, `capacity` | | admin. Room ids are `a-z 0-9 -`, max 32; a room is created by writing `name` + `capacity` together |
 | `command` | | admin (room must exist); its device may only delete it |
-| `count`, `lastEvent`, `updatedAt`, `lastSeen` | | that room's device only, and only while the room exists |
+| `count`, `lastEvent`, `updatedAt`, `lastSeen`, `sensors` | | that room's device only, and only while the room exists |
 | `admins/<uid>` | that user (so the website can tell if they are an admin) | — |
 | `devices` | — | — |
 
-RTDB write rules cascade (a grant on a parent can't be taken back on a child), so admins get **no** write on the whole room except a delete. That is what keeps admins from writing `count` directly (FR-20). Values are validated: whole numbers ≥ 0, `lastEvent` one of `IN|OUT|SET|BTN|SYNC`, timestamps not in the future, no unknown fields.
+RTDB write rules cascade (a grant on a parent can't be taken back on a child), so admins get **no** write on the whole room except a delete. That is what keeps admins from writing `count` directly (FR-20). Values are validated: whole numbers ≥ 0, `lastEvent` one of `IN|OUT|SET|BTN|SYNC`, timestamps not in the future, `sensors` complete with `ldr` 0–4095, `us` -1–999 and known states, no unknown fields.
 
 `admins` and `devices` entries are added by hand in the Firebase console (see `web/README.md`).
 
@@ -236,6 +252,7 @@ Project: `people-counting-gate`, Realtime Database in **asia-southeast1**.
 React + Vite + TypeScript, Tailwind CSS, React Router. Setup and commands: [`web/README.md`](../web/README.md).
 
 - **Dashboard `/`** (public): grid of room cards (1 column on phones, 2–3 wider). Each card shows the name, big `count / capacity`, a status chip (Empty = outlined grey, Available = green, Full = red), a fill bar, and "updated X ago". If `now − lastSeen > 60 s` (or the device was never seen) the chip becomes **Offline**, the count turns grey and the card says when the device was last seen. A line above the cards sums the people in online rooms. Live via `onValue('/rooms')`.
+- **Sensor row** on each card: "Light (LDR) 3000 · Clear" and "Ultrasonic 30 cm · Clear" (Blocked in the accent colour; Misaligned / No echo as a warning), from `rooms/<id>/sensors`. Shown only while the room is online; an offline room shows dashes, so old readings never look live.
 - **Time:** `now` is the Firebase server time (local clock + `.info/serverTimeOffset`), so a phone with a wrong clock still shows Offline correctly.
 - **Admin `/admin`** (Firebase Auth email/password, must be in `/admins`): add a room (name, id, capacity; the id is filled in from the name), rename, set capacity, correct or reset the count (writes `command`; shows "Waiting for the device…" until the device deletes it), delete a room (two-step confirm). A signed-in non-admin sees their user ID to give to the project owner. The admin page and Firebase Auth are lazy-loaded, so the public dashboard downloads less.
 - Firebase web config comes from `web/.env` (`VITE_FIREBASE_*`), with `web/.env.example` committed.

@@ -17,8 +17,8 @@ Both sides are 3.3 V, so wire them directly. Flash and read the log through the 
 ## Setup
 
 1. Install [PlatformIO Core](https://docs.platformio.org/en/latest/core/installation/) (`pip install platformio`) or the PlatformIO IDE extension for VS Code.
-2. `cp include/secrets.example.h include/secrets.h` and fill it in: WiFi, the Firebase **Web API key** and database URL, the **device account** (its own email/password user in Firebase Auth) and `ROOM_ID`. `secrets.h` is gitignored; never commit it.
-3. In the Firebase console, map the device account's UID to its room: `/devices/<device UID>` = `"room-101"`. The room must exist (create it on the website's admin page first). Without this mapping the security rules reject every write.
+2. `cp include/secrets.example.h include/secrets.h` and fill it in: WiFi, the Firebase **Web API key** and database URL, the **device account** (its own email/password user in Firebase Auth) and `ROOM_IDS`, the rooms this gate can count in B1 order. `secrets.h` is gitignored; never commit it.
+3. In the Firebase console, allow the device account in each of those rooms: `/devices/<device UID>` = `{"room-101": true, "room-102": true, "room-103": true}`. The rooms must exist (create them on the website's admin page first). Without this the security rules reject every write.
 
 ## Commands
 
@@ -33,7 +33,9 @@ Both sides are 3.3 V, so wire them directly. Flash and read the log through the 
 
 - **STM32 → cloud:** each `CNT,<n>,<reason>` becomes one update of `count`, `lastEvent` and `updatedAt` (server time). The 10 s heartbeat (`CNT,<n>,SYNC`) is only written if the count differs from Firebase's. While WiFi or Firebase is down, the latest count is kept and written when the connection is back.
 - **STM32 reboot:** on `HELLO` it reads the room's `count` and answers `SET,<n>` plus `CAP,<capacity>`. A missing count (new room) gives `SET,0`; an unexpected reply is retried instead. If `HELLO` arrives before Firebase is ready (both boards powered up together), it answers as soon as Firebase is ready, and until then it does **not** write the STM32's counts, so a fresh 0 can't overwrite the real count.
-- **ESP32 reboot:** once Firebase is ready it sends `CAP` and `GET`, and the STM32 answers with its current count.
+- **ESP32 reboot:** once Firebase is ready it sends `ROOM`, `CAP` and `GET`, and the STM32 answers with its current count. It stays on the room it was on (saved in flash).
+- **Switching rooms (B1 short press → `NEXT`):** waits until the old room's last count is saved, moves to the next room in `ROOM_IDS`, reads its count and sends `ROOM,<k>`, `SET,<n>`, `CAP,<n>`. Ignored while Firebase isn't ready. The old room shows Offline after 60 s.
+- **Sensors (`SNS`):** written to `rooms/<id>/sensors` of the active room at most once a second, or at once when a sensor's status changes.
 - **Admin correction:** a new `command` sends `SET,<n>`, repeated every 5 s until the STM32 confirms with `CNT,<n>,SET`. Then the count is written and `command` deleted in the same update.
 - **Capacity:** every change of `capacity` is forwarded as `CAP,<n>`.
 - **Online status:** `lastSeen` (server time) every 20 s, but only while the STM32 has sent something in the last 30 s. A dead STM32 shows as Offline on the website even if the ESP32 is fine.

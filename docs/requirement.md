@@ -44,7 +44,8 @@ This is the final project for the Embedded System Lab (Fall 2026).
 | FR-5 | The STM32 switches the laser on and off and uses the "laser off" light reading to adapt the beam threshold to the room's light. This makes the laser an MCU-controlled **actuator**. *(design call)* |
 | FR-6 | At boot, the ultrasonic measures the empty doorway and uses that distance as its baseline. *(design call)* |
 | FR-7 | The on-board LED **LD2** is on while the room is full (count ≥ capacity). |
-| FR-8 | Pressing the on-board **B1** button resets the count to 0. *(design call)* |
+| FR-8 | On-board **B1** button: a short press switches the gate to the next room (FR-8a); holding it 2 s resets the current room's count to 0. *(design call)* |
+| FR-8a | One gate can count several rooms, one at a time (for the demo: room-101/102/103). Each room keeps its own count; after a switch the gate loads that room's count from the cloud and LD2 blinks the room's number. *(design call)* |
 | FR-9 | The STM32 sends the **full current count** (not just +1/−1) to the ESP32 after every change and as a heartbeat every 10 s. |
 | FR-10 | After an STM32 reboot, the count is restored from the cloud through the ESP32 (if it is reachable within 5 s). |
 
@@ -62,6 +63,7 @@ This is the final project for the Embedded System Lab (Fall 2026).
 | FR-15 | Public dashboard: one card per room showing the name, `count / capacity` and the status. |
 | FR-16 | Status: **Empty** (count = 0), **Available** (0 < count < capacity), **Full** (count ≥ capacity). If no capacity is set, show the count only. |
 | FR-17 | Show **Offline** on a room if its device has not been seen for 60 s. Also show "last updated" time. |
+| FR-17a | Each online room shows its sensors live: the LDR reading with clear / blocked / misaligned, and the ultrasonic distance with clear / blocked / no echo, updated about once a second. *(design call)* |
 | FR-18 | Updates appear live, without reloading the page. |
 | FR-19 | Admin page behind email/password login: add a room, rename it, set capacity, set/reset the count, delete a room. |
 | FR-20 | Only admins can change rooms; only a room's own device can write its count. |

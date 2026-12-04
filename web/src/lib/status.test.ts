@@ -7,8 +7,32 @@ import {
   parseWholeNumber,
   roomStatus,
   toRooms,
+  toSensors,
 } from './status'
 import type { Room } from './types'
+
+describe('toSensors', () => {
+  it('reads a complete snapshot', () => {
+    expect(toSensors({ ldr: 3000, ldrState: 'clear', us: 30, usState: 'clear', at: 5 })).toEqual({
+      ldr: 3000,
+      ldrState: 'clear',
+      us: 30,
+      usState: 'clear',
+      at: 5,
+    })
+    expect(toSensors({ ldr: 70, ldrState: 'blocked', us: -1, usState: 'noecho' })?.us).toBe(-1)
+  })
+  it('hides anything incomplete or unknown instead of guessing', () => {
+    expect(toSensors(undefined)).toBeUndefined()
+    expect(toSensors({ ldr: 3000, ldrState: 'clear' })).toBeUndefined()
+    expect(toSensors({ ldr: '3000', ldrState: 'clear', us: 30, usState: 'clear' })).toBeUndefined()
+    expect(toSensors({ ldr: 3000, ldrState: 'dark', us: 30, usState: 'clear' })).toBeUndefined()
+  })
+  it('is part of toRooms', () => {
+    const [r] = toRooms({ a: { name: 'A', sensors: { ldr: 1, ldrState: 'clear', us: 2, usState: 'blocked' } } })
+    expect(r.sensors?.usState).toBe('blocked')
+  })
+})
 
 const NOW = 1_800_000_000_000
 
