@@ -1,0 +1,220 @@
+@import "tailwindcss";
+
+/* Design tokens. Palette "putty-black-teal" and the Reddit Sans + JetBrains Mono pairing were
+   dealt by the taste skill (start.mjs), radius "soft". The UI stays neutral; colour is used
+   only for the accent (actions, focus) and for room status. */
+@theme {
+  --color-bg: #dedad3;
+  --color-surface: #d3cec6;
+  --color-ink: #0a0a0a;
+  --color-muted: #55514c;
+  --color-line: rgb(10 10 10 / 0.13);
+  --color-line-strong: rgb(10 10 10 / 0.32);
+  --color-accent: #256f82;
+  --color-accent-ink: #ffffff;
+
+  /* Room status: tinted ground + dark text of the same hue. Empty is outlined only. */
+  --color-empty-ink: #3a3733;
+  --color-available-bg: #cde3d1;
+  --color-available-ink: #1b4a25;
+  --color-available-bar: #2f7a3e;
+  --color-full-bg: #f1d2cd;
+  --color-full-ink: #741d16;
+  --color-full-bar: #b0362c;
+  --color-danger: #9b2c22;
+
+  --font-sans: "Reddit Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+
+  --radius-card: 20px;
+  --radius-control: 8px;
+
+  --ease-ui: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@layer base {
+  html {
+    background: var(--color-bg);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    margin: 0;
+    font-size: 16px;
+    line-height: 1.55;
+  }
+  h1,
+  h2,
+  h3 {
+    font-weight: 500;
+    letter-spacing: -0.03em;
+    line-height: 1.1;
+  }
+  /* Focus: a 2px accent ring whose offset settles from 6px to 2px. */
+  :where(a, button, input, select, textarea) {
+    outline: 2px solid transparent;
+    outline-offset: 6px;
+    transition: outline-offset 200ms var(--ease-ui), outline-color 200ms var(--ease-ui);
+  }
+  :where(a, button, input, select, textarea):focus-visible {
+    outline-color: var(--color-accent);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* One button pair. Hover steps 1px up and the fill moves 14% toward the ink; press sinks
+     1px below rest and scales .985. */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 44px;
+    padding: 0 24px;
+    border-radius: var(--radius-control);
+    border: 1px solid transparent;
+    font-size: 16px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      transform 200ms var(--ease-ui),
+      background-color 200ms var(--ease-ui),
+      border-color 200ms var(--ease-ui),
+      outline-offset 200ms var(--ease-ui),
+      outline-color 200ms var(--ease-ui);
+  }
+  .btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .btn:not(:disabled):active {
+    transform: translateY(1px) scale(0.985);
+    transition-duration: 90ms;
+  }
+  .btn-primary {
+    background: var(--color-accent);
+    color: var(--color-accent-ink);
+  }
+  .btn-secondary {
+    background: transparent;
+    color: var(--color-ink);
+    border-color: var(--color-line-strong);
+  }
+  .btn-danger {
+    color: var(--color-danger);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .btn:not(:disabled):hover {
+      transform: translateY(-1px);
+      transition-duration: 140ms;
+    }
+    .btn-primary:not(:disabled):hover {
+      background: color-mix(in oklab, var(--color-accent) 86%, var(--color-ink));
+    }
+    .btn-secondary:not(:disabled):hover {
+      background: rgb(10 10 10 / 0.05);
+      border-color: rgb(10 10 10 / 0.55);
+    }
+  }
+
+  /* One card recipe. Cards here hold no link, so they do not lift. */
+  .card {
+    background: var(--color-surface);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-card);
+    padding: 24px;
+  }
+
+  .field {
+    display: block;
+    width: 100%;
+    height: 48px;
+    padding: 0 14px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--color-line-strong);
+    background: var(--color-bg);
+    color: var(--color-ink);
+    font-size: 16px;
+    transition:
+      border-color 140ms var(--ease-ui),
+      box-shadow 140ms var(--ease-ui);
+  }
+  .field:focus {
+    border-color: var(--color-accent);
+    box-shadow: 0 0 0 3px rgb(37 111 130 / 0.22);
+    outline: none;
+  }
+  .label {
+    display: block;
+    margin-bottom: 6px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--color-muted);
+  }
+
+  /* Links in running text: a faint hairline at rest, an ink line draws left to right. */
+  .link {
+    color: inherit;
+    text-decoration: none;
+    background-image: linear-gradient(currentColor, currentColor),
+      linear-gradient(var(--color-line-strong), var(--color-line-strong));
+    background-size: 0 1px, 100% 1px;
+    background-position: 0 100%, 0 100%;
+    background-repeat: no-repeat;
+    transition: background-size 200ms var(--ease-ui);
+  }
+  .link:hover {
+    background-size: 100% 1px, 100% 1px;
+    transition-duration: 140ms;
+  }
+
+  /* Nav words rest bare, darken and draw a line 4px under on hover; the current page has a
+     2px bar. */
+  .nav-link {
+    position: relative;
+    padding: 8px 0;
+    font-size: 15px;
+    font-weight: 500;
+    color: var(--color-muted);
+    text-decoration: none;
+    transition: color 140ms var(--ease-ui);
+  }
+  .nav-link::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 2px;
+    height: 1px;
+    background: currentColor;
+    transform: scaleX(0);
+    transform-origin: left;
+    transition: transform 200ms var(--ease-ui);
+  }
+  .nav-link:hover {
+    color: var(--color-ink);
+  }
+  .nav-link:hover::after {
+    transform: scaleX(1);
+  }
+  .nav-link[aria-current="page"] {
+    color: var(--color-ink);
+  }
+  .nav-link[aria-current="page"]::after {
+    height: 2px;
+    transform: scaleX(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-property: opacity, color, background-color, border-color !important;
+  }
+}

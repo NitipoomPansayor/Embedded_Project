@@ -63,7 +63,7 @@ This is the final project for the Embedded System Lab (Fall 2026).
 | FR-16 | Status: **Empty** (count = 0), **Available** (0 < count < capacity), **Full** (count ≥ capacity). If no capacity is set, show the count only. |
 | FR-17 | Show **Offline** on a room if its device has not been seen for 60 s. Also show "last updated" time. |
 | FR-18 | Updates appear live, without reloading the page. |
-| FR-19 | Admin page behind email/password login: add a room, rename it, set capacity, set/reset the count. |
+| FR-19 | Admin page behind email/password login: add a room, rename it, set capacity, set/reset the count, delete a room. |
 | FR-20 | Only admins can change rooms; only a room's own device can write its count. |
 
 ## 5. Non-functional requirements
