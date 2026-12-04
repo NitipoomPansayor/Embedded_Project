@@ -36,6 +36,13 @@ static bool button_stable_pressed;
 static bool button_raw_last;
 static uint32_t button_change_ms;
 
+/* A SET arrived before HELLO was even sent (e.g. during calibration): no need to wait for one. */
+static bool count_restored;
+
+static uint32_t last_link_check_ms;
+static uint32_t reported_rx_dropped;
+static uint32_t reported_rx_errors;
+
 /* ---- ESP32 link ---- */
 
 static void send_cnt(link_reason_t reason)
@@ -64,9 +71,13 @@ static void handle_message(const link_msg_t *msg)
     case LINK_MSG_SET:
       counter_set(&counter, msg->value);
       send_cnt(LINK_REASON_SET);
-      if (phase == APP_WAIT_RESTORE)
+      if (phase != APP_RUNNING)
       {
         debug_log("count restored to %u", counter_count(&counter));
+        count_restored = true;
+      }
+      if (phase == APP_WAIT_RESTORE)
+      {
         phase = APP_RUNNING;
         last_heartbeat_ms = HAL_GetTick();
       }
@@ -76,7 +87,17 @@ static void handle_message(const link_msg_t *msg)
       debug_log("capacity %u", msg->value);
       break;
     case LINK_MSG_GET:
-      send_cnt(LINK_REASON_SYNC);
+      /* Before RUNNING the count may still be the boot 0, waiting for a restore: answering
+         would let the ESP32 overwrite the real count in Firebase. The ESP32 gets our HELLO
+         instead and restores us. */
+      if (phase == APP_RUNNING)
+      {
+        send_cnt(LINK_REASON_SYNC);
+      }
+      else
+      {
+        debug_log("GET ignored: still booting");
+      }
       break;
   }
 }
@@ -164,6 +185,26 @@ static void trace(uint32_t now_ms)
 #endif
 }
 
+/* ---- ESP32 link health: report lost bytes / receive errors (bad wiring, missing ground) ---- */
+
+static void check_link_health(uint32_t now_ms)
+{
+  if ((now_ms - last_link_check_ms) < 1000u)
+  {
+    return;
+  }
+  last_link_check_ms = now_ms;
+  uint32_t dropped = link_uart_dropped();
+  uint32_t errors = link_uart_errors();
+  if (dropped != reported_rx_dropped || errors != reported_rx_errors)
+  {
+    debug_log("link: %lu bytes dropped, %lu receive errors so far (check TX/RX/GND wiring)",
+              (unsigned long)dropped, (unsigned long)errors);
+    reported_rx_dropped = dropped;
+    reported_rx_errors = errors;
+  }
+}
+
 /* ---- Main ---- */
 
 void app_init(void)
@@ -171,6 +212,8 @@ void app_init(void)
   uint32_t now = HAL_GetTick();
   debug_log("people counting gate: booting, calibrating sensors (keep the doorway clear)");
   counter_init(&counter, 0);
+  count_restored = false;
+  last_link_check_ms = now;
   link_rx_init(&link_rx);
   link_uart_init();
   beam_init(now);
@@ -200,9 +243,17 @@ void app_loop(void)
         debug_log("calibrated: lit=%u ambient=%u%s, baseline=%ucm%s", beam_lit(), beam_ambient(),
                   beam_misaligned() ? " (MISALIGNED)" : "", us_baseline_cm(),
                   us_error() ? " (NO ECHO)" : "");
-        phase = APP_WAIT_RESTORE;
-        phase_start_ms = now;
-        last_hello_ms = now - HELLO_PERIOD_MS; /* first HELLO right away */
+        if (count_restored)
+        {
+          phase = APP_RUNNING; /* already got SET during calibration: skip the HELLO wait */
+          last_heartbeat_ms = now;
+        }
+        else
+        {
+          phase = APP_WAIT_RESTORE;
+          phase_start_ms = now;
+          last_hello_ms = now - HELLO_PERIOD_MS; /* first HELLO right away */
+        }
       }
       break;
 
@@ -263,5 +314,6 @@ void app_loop(void)
   /* LD2 on while the room is full (FR-7) */
   HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, counter_is_full(&counter) ? GPIO_PIN_SET : GPIO_PIN_RESET);
 
+  check_link_health(now);
   trace(now);
 }

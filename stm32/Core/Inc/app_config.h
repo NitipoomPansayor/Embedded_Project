@@ -14,6 +14,8 @@
 #define BEAM_LIT_INIT_SAMPLES     8u     /* samples for the first lit level at boot */
 #define BEAM_LIT_EMA_SHIFT        4u     /* lit level follows unblocked readings, weight 1/16 */
 #define BEAM_MIN_GAP              200u   /* tune: min |lit - ambient| (12-bit ADC counts) to trust the beam */
+#define BEAM_STUCK_MS             4000u  /* "blocked" longer than any crossing: re-measure and re-learn
+                                            (room lights changed, or someone stands in the beam) */
 
 /* ---- Ultrasonic: HC-SR04 (section 4.3) ---- */
 #define US_PING_PERIOD_MS         60u    /* HC-SR04 minimum measurement cycle */
@@ -39,7 +41,8 @@
 #define ERR_REPEAT_MS             10000u /* repeat ERR,<code> while the fault lasts */
 #define BUTTON_DEBOUNCE_MS        50u
 
-/* Sensor trace line on the USART2 debug log every TRACE_PERIOD_MS (0 = off). */
+/* Sensor trace line on the USART2 debug log every TRACE_PERIOD_MS (0 = off). Each line blocks
+   the loop for ~7 ms, so set it to 0 when measuring counting accuracy (NFR-2). */
 #define APP_DEBUG_TRACE           1
 #define TRACE_PERIOD_MS           500u
 

@@ -99,3 +99,85 @@ bool us_baseline_result(const us_baseline_t *b, uint8_t min_valid, uint16_t *bas
   *baseline_cm = (uint16_t)(b->sum_cm / b->valid);
   return true;
 }
+
+/* ---- Beam tracker ---- */
+
+void beam_tracker_init(beam_tracker_t *t, uint16_t ambient, uint16_t lit, uint32_t now_ms)
+{
+  ema_init(&t->lit, lit, BEAM_LIT_EMA_SHIFT);
+  t->ambient = ambient;
+  debounce_init(&t->blocked, false);
+  t->last_ambient_ms = now_ms;
+  t->blocked_since_ms = now_ms;
+  t->relearn_lit = false;
+}
+
+beam_action_t beam_tracker_sample(beam_tracker_t *t, uint16_t reading, uint32_t now_ms)
+{
+  bool aligned = beam_tracker_aligned(t);
+  bool raw_blocked = aligned && beam_sample_blocked(reading, ema_value(&t->lit), t->ambient);
+  bool was_blocked = t->blocked.state;
+  bool now_blocked = debounce_update(&t->blocked, raw_blocked, BEAM_DEBOUNCE_SAMPLES);
+  if (now_blocked && !was_blocked)
+  {
+    t->blocked_since_ms = now_ms;
+  }
+  /* Learn the lit level only from an unbroken beam. While misaligned, keep learning so it
+     recovers once the laser is pointed at the LDR again. */
+  if (!aligned || (!raw_blocked && !now_blocked))
+  {
+    ema_add(&t->lit, reading);
+  }
+
+  bool due = (now_ms - t->last_ambient_ms) >= BEAM_AMBIENT_PERIOD_MS;
+  /* Normal room-light check: only on an unbroken beam, also not on the first blocked sample
+     of a crossing (raw_blocked but not yet debounced), so it never cuts into a crossing. */
+  if (due && !raw_blocked && !now_blocked)
+  {
+    return BEAM_ACTION_MEASURE_AMBIENT;
+  }
+  /* "Blocked" for longer than any crossing: most likely the room light changed and the unbroken
+     beam now reads past the old midpoint. Without this the tracker would never learn again
+     (it only learns from an unbroken beam) and stay blocked until reboot. Re-measure ambient
+     and re-learn lit; if someone really stands in the beam, the gap comes out too small, the
+     beam reports misaligned (ERR,BEAM, counting paused) and recovers once they step away. */
+  if (due && now_blocked && (now_ms - t->blocked_since_ms) >= BEAM_STUCK_MS)
+  {
+    t->relearn_lit = true;
+    return BEAM_ACTION_MEASURE_AMBIENT;
+  }
+  return BEAM_ACTION_NONE;
+}
+
+void beam_tracker_set_ambient(beam_tracker_t *t, uint16_t ambient, uint32_t now_ms)
+{
+  t->ambient = ambient;
+  t->last_ambient_ms = now_ms;
+}
+
+bool beam_tracker_wants_lit_relearn(const beam_tracker_t *t)
+{
+  return t->relearn_lit;
+}
+
+void beam_tracker_seed_lit(beam_tracker_t *t, uint16_t lit)
+{
+  ema_init(&t->lit, lit, BEAM_LIT_EMA_SHIFT);
+  debounce_init(&t->blocked, false);
+  t->relearn_lit = false;
+}
+
+bool beam_tracker_blocked(const beam_tracker_t *t)
+{
+  return t->blocked.state;
+}
+
+bool beam_tracker_aligned(const beam_tracker_t *t)
+{
+  return beam_levels_ok(ema_value(&t->lit), t->ambient, BEAM_MIN_GAP);
+}
+
+uint16_t beam_tracker_lit(const beam_tracker_t *t)
+{
+  return ema_value(&t->lit);
+}

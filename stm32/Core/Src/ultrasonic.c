@@ -19,7 +19,14 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *htim)
   {
     return;
   }
-  uint32_t capture = HAL_TIM_ReadCapturedValue(htim, TIM_CHANNEL_1);
+  uint32_t capture = HAL_TIM_ReadCapturedValue(htim, TIM_CHANNEL_1); /* also clears the flag */
+  if (ic_done)
+  {
+    /* This ping already has its echo and the main loop hasn't read it yet: ignore a second
+       echo or a glitch so it can't overwrite the measurement. capture_rearm() clears ic_done
+       before the next ping. */
+    return;
+  }
   if (!ic_waiting_falling)
   {
     ic_rising = capture;
@@ -77,6 +84,17 @@ static uint16_t baseline_cm;
 static us_baseline_t baseline;
 static uint32_t baseline_retry_ms;
 static debounce_t blocked;
+static bool capture_started;
+
+static void start_capture(uint32_t now_ms)
+{
+  capture_started = HAL_TIM_IC_Start_IT(&htim3, TIM_CHANNEL_1) == HAL_OK;
+  if (!capture_started)
+  {
+    error = true; /* reported as ERR,US; retried with the baseline */
+    baseline_retry_ms = now_ms;
+  }
+}
 
 void us_init(uint32_t now_ms)
 {
@@ -88,10 +106,8 @@ void us_init(uint32_t now_ms)
   last_ping_ms = now_ms - US_PING_PERIOD_MS; /* ping right away */
   us_baseline_reset(&baseline);
   debounce_init(&blocked, false);
-  if (HAL_TIM_IC_Start_IT(&htim3, TIM_CHANNEL_1) != HAL_OK)
-  {
-    error = true; /* reported as ERR,US */
-  }
+  baseline_retry_ms = now_ms;
+  start_capture(now_ms);
 }
 
 static void handle_distance(int32_t cm, uint32_t now_ms)
@@ -105,6 +121,11 @@ static void handle_distance(int32_t cm, uint32_t now_ms)
   if (error && (now_ms - baseline_retry_ms) < US_BASELINE_RETRY_MS)
   {
     return; /* waiting to retry the baseline */
+  }
+  if (!capture_started)
+  {
+    start_capture(now_ms); /* the timer failed to start at boot: try again */
+    return;
   }
   us_baseline_add(&baseline, cm);
   if (baseline.total >= US_BASELINE_PINGS)

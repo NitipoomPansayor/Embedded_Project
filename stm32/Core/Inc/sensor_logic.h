@@ -35,6 +35,37 @@ void ema_init(ema_t *e, uint16_t value, uint8_t shift);
 void ema_add(ema_t *e, uint16_t sample);
 uint16_t ema_value(const ema_t *e);
 
+/* ---- Beam tracker: the beam's run-time decisions, fed one LDR reading per sample ----
+   beam.c does the hardware (laser, ADC, timing of the laser-off window) and asks this what
+   to do. */
+typedef enum
+{
+  BEAM_ACTION_NONE,
+  BEAM_ACTION_MEASURE_AMBIENT /* turn the laser off now and measure room light */
+} beam_action_t;
+
+typedef struct
+{
+  ema_t lit;
+  uint16_t ambient;
+  debounce_t blocked;
+  uint32_t last_ambient_ms;
+  uint32_t blocked_since_ms;
+  bool relearn_lit; /* re-learn the lit level after the next ambient measurement */
+} beam_tracker_t;
+
+void beam_tracker_init(beam_tracker_t *t, uint16_t ambient, uint16_t lit, uint32_t now_ms);
+beam_action_t beam_tracker_sample(beam_tracker_t *t, uint16_t reading, uint32_t now_ms);
+/* Result of the laser-off window. */
+void beam_tracker_set_ambient(beam_tracker_t *t, uint16_t ambient, uint32_t now_ms);
+/* After the laser is back on: true if the lit level must be measured again from scratch. */
+bool beam_tracker_wants_lit_relearn(const beam_tracker_t *t);
+/* A freshly measured lit level (average of unbroken-beam readings). Clears the blocked state. */
+void beam_tracker_seed_lit(beam_tracker_t *t, uint16_t lit);
+bool beam_tracker_blocked(const beam_tracker_t *t);
+bool beam_tracker_aligned(const beam_tracker_t *t);
+uint16_t beam_tracker_lit(const beam_tracker_t *t);
+
 /* ---- Ultrasonic ---- */
 #define US_NO_ECHO (-1)
 

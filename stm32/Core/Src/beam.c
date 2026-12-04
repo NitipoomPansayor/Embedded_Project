@@ -3,27 +3,29 @@
 #include "main.h"
 #include "sensor_logic.h"
 
+/* Hardware side of the beam: laser, ADC and the timing of the laser-off window.
+   The decisions (blocked, misaligned, when to re-measure) are in sensor_logic.c's beam tracker,
+   which is unit-tested on the PC. */
+
 extern ADC_HandleTypeDef hadc1;
 
 typedef enum
 {
   PH_AMBIENT,  /* laser off, waiting BEAM_OFF_MS, then measure ambient */
   PH_SETTLE,   /* laser back on, waiting for the LDR to settle */
-  PH_LIT_INIT, /* boot only: average the first lit level */
+  PH_LIT_LEARN,/* boot, or after a stuck "blocked": average a fresh lit level */
   PH_RUN       /* laser on, detecting */
 } phase_t;
 
 static phase_t phase;
 static uint32_t phase_start_ms;
 static uint32_t last_sample_ms;
-static uint32_t last_ambient_ms;
 static bool ready;
-static uint16_t ambient;
-static ema_t lit;
-static uint32_t lit_init_sum;
-static uint8_t lit_init_n;
+static uint16_t boot_ambient;
+static beam_tracker_t tracker;
+static uint32_t lit_learn_sum;
+static uint8_t lit_learn_n;
 static uint16_t last_raw;
-static debounce_t blocked;
 
 static void laser(bool on)
 {
@@ -64,7 +66,6 @@ void beam_init(uint32_t now_ms)
 {
   ready = false;
   last_raw = 0;
-  debounce_init(&blocked, false);
   laser(false);
   enter(PH_AMBIENT, now_ms);
 }
@@ -76,8 +77,15 @@ void beam_update(uint32_t now_ms)
     case PH_AMBIENT:
       if ((now_ms - phase_start_ms) >= BEAM_OFF_MS)
       {
-        ambient = adc_read_avg();
-        last_ambient_ms = now_ms;
+        uint16_t ambient = adc_read_avg();
+        if (ready)
+        {
+          beam_tracker_set_ambient(&tracker, ambient, now_ms);
+        }
+        else
+        {
+          boot_ambient = ambient;
+        }
         laser(true);
         enter(PH_SETTLE, now_ms);
       }
@@ -86,30 +94,38 @@ void beam_update(uint32_t now_ms)
     case PH_SETTLE:
       if ((now_ms - phase_start_ms) >= BEAM_SETTLE_MS)
       {
-        if (ready)
+        if (!ready || beam_tracker_wants_lit_relearn(&tracker))
         {
-          enter(PH_RUN, now_ms);
+          lit_learn_sum = 0;
+          lit_learn_n = 0;
+          enter(PH_LIT_LEARN, now_ms);
         }
         else
         {
-          lit_init_sum = 0;
-          lit_init_n = 0;
-          enter(PH_LIT_INIT, now_ms);
+          enter(PH_RUN, now_ms);
         }
         last_sample_ms = now_ms;
       }
       break;
 
-    case PH_LIT_INIT:
+    case PH_LIT_LEARN:
       if ((now_ms - last_sample_ms) >= BEAM_SAMPLE_MS)
       {
         last_sample_ms = now_ms;
         last_raw = adc_read();
-        lit_init_sum += last_raw;
-        if (++lit_init_n >= BEAM_LIT_INIT_SAMPLES)
+        lit_learn_sum += last_raw;
+        if (++lit_learn_n >= BEAM_LIT_INIT_SAMPLES)
         {
-          ema_init(&lit, (uint16_t)(lit_init_sum / lit_init_n), BEAM_LIT_EMA_SHIFT);
-          ready = true;
+          uint16_t lit = (uint16_t)(lit_learn_sum / lit_learn_n);
+          if (ready)
+          {
+            beam_tracker_seed_lit(&tracker, lit);
+          }
+          else
+          {
+            beam_tracker_init(&tracker, boot_ambient, lit, now_ms);
+            ready = true;
+          }
           enter(PH_RUN, now_ms);
         }
       }
@@ -123,22 +139,11 @@ void beam_update(uint32_t now_ms)
       }
       last_sample_ms = now_ms;
       last_raw = adc_read();
+      if (beam_tracker_sample(&tracker, last_raw, now_ms) == BEAM_ACTION_MEASURE_AMBIENT)
       {
-        bool aligned = beam_levels_ok(ema_value(&lit), ambient, BEAM_MIN_GAP);
-        bool raw_blocked = aligned && beam_sample_blocked(last_raw, ema_value(&lit), ambient);
-        bool now_blocked = debounce_update(&blocked, raw_blocked, BEAM_DEBOUNCE_SAMPLES);
-        /* Learn the lit level only from an unbroken beam. While misaligned, keep learning so it
-           recovers once the laser is pointed at the LDR again. */
-        if (!aligned || (!raw_blocked && !now_blocked))
-        {
-          ema_add(&lit, last_raw);
-        }
-        /* Time to re-measure room light, but never in the middle of a crossing. */
-        if (!now_blocked && (now_ms - last_ambient_ms) >= BEAM_AMBIENT_PERIOD_MS)
-        {
-          laser(false);
-          enter(PH_AMBIENT, now_ms);
-        }
+        /* Detection holds its last state while the laser is off. */
+        laser(false);
+        enter(PH_AMBIENT, now_ms);
       }
       break;
   }
@@ -151,12 +156,12 @@ bool beam_ready(void)
 
 bool beam_blocked(void)
 {
-  return blocked.state;
+  return ready && beam_tracker_blocked(&tracker);
 }
 
 bool beam_misaligned(void)
 {
-  return ready && !beam_levels_ok(ema_value(&lit), ambient, BEAM_MIN_GAP);
+  return ready && !beam_tracker_aligned(&tracker);
 }
 
 uint16_t beam_last_raw(void)
@@ -166,10 +171,10 @@ uint16_t beam_last_raw(void)
 
 uint16_t beam_lit(void)
 {
-  return ready ? ema_value(&lit) : 0;
+  return ready ? beam_tracker_lit(&tracker) : 0;
 }
 
 uint16_t beam_ambient(void)
 {
-  return ambient;
+  return ready ? tracker.ambient : boot_ambient;
 }
