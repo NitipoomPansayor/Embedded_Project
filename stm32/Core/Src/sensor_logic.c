@@ -1,4 +1,5 @@
 #include "sensor_logic.h"
+#include "app_config.h"
 
 static uint16_t absdiff(uint16_t a, uint16_t b)
 {
@@ -54,6 +55,12 @@ uint16_t ema_value(const ema_t *e)
 
 int32_t us_echo_to_cm(uint32_t pulse_us)
 {
+  /* The TIM3 input filter only rejects spikes up to ~3 µs; a longer one still looks like an
+     echo and would read as a person right in front of the sensor. */
+  if (pulse_us < US_ECHO_MIN_US || pulse_us > US_ECHO_MAX_US)
+  {
+    return US_NO_ECHO;
+  }
   return (int32_t)(pulse_us / 58u);
 }
 

@@ -38,7 +38,8 @@ uint16_t ema_value(const ema_t *e);
 /* ---- Ultrasonic ---- */
 #define US_NO_ECHO (-1)
 
-/* HC-SR04 echo pulse width (µs) to distance (cm). */
+/* HC-SR04 echo pulse width (µs) to distance (cm). Widths outside the sensor's 2-400 cm range
+   (US_ECHO_MIN_US..US_ECHO_MAX_US) can only be glitches and return US_NO_ECHO. */
 int32_t us_echo_to_cm(uint32_t pulse_us);
 /* Blocked when something is at least `margin_cm` closer than the empty-doorway baseline.
    No echo (US_NO_ECHO) counts as clear. */

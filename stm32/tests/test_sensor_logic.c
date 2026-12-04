@@ -49,9 +49,20 @@ static void ema_follows_slowly(void)
   CHECK(ema_value(&e) <= 15);     /* and down again, no underflow */
 }
 
-static void ultrasonic_blocked(void)
+static void ultrasonic_echo_range(void)
 {
   CHECK_EQ(us_echo_to_cm(5800), 100);
+  CHECK_EQ(us_echo_to_cm(116), 2);            /* HC-SR04 minimum, 2 cm */
+  CHECK_EQ(us_echo_to_cm(23200), 400);        /* maximum, 400 cm */
+  CHECK_EQ(us_echo_to_cm(115), US_NO_ECHO);   /* a short spike the input filter let through */
+  CHECK_EQ(us_echo_to_cm(0), US_NO_ECHO);     /* would otherwise read as 0 cm = blocked */
+  CHECK_EQ(us_echo_to_cm(23201), US_NO_ECHO);
+  CHECK_EQ(us_echo_to_cm(65535), US_NO_ECHO);
+  CHECK(!us_sample_blocked(us_echo_to_cm(40), 100, 15)); /* the glitch never counts as a person */
+}
+
+static void ultrasonic_blocked(void)
+{
   CHECK(!us_sample_blocked(US_NO_ECHO, 100, 15));  /* no echo = clear */
   CHECK(!us_sample_blocked(95, 100, 15));          /* noise near the baseline */
   CHECK(!us_sample_blocked(85, 100, 15));          /* exactly the margin: not yet */
@@ -81,6 +92,7 @@ void test_sensor_logic(void)
   RUN(beam_alignment);
   RUN(debounce_needs_two_in_a_row);
   RUN(ema_follows_slowly);
+  RUN(ultrasonic_echo_range);
   RUN(ultrasonic_blocked);
   RUN(ultrasonic_baseline);
 }

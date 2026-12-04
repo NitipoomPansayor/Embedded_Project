@@ -19,6 +19,8 @@
 #define US_PING_PERIOD_MS         60u    /* HC-SR04 minimum measurement cycle */
 #define US_ECHO_TIMEOUT_MS        25u    /* no falling edge by then = no echo (~4.3 m) */
 #define US_TRIG_PULSE_US          10u
+#define US_ECHO_MIN_US            116u   /* 2 cm, HC-SR04 minimum range */
+#define US_ECHO_MAX_US            23200u /* 400 cm, maximum range; widths outside = glitch */
 #define US_BASELINE_PINGS         10u    /* pings of the empty doorway at boot */
 #define US_BASELINE_MIN_VALID     5u     /* fewer valid echoes than this = ERR,US */
 #define US_BASELINE_RETRY_MS      5000u
