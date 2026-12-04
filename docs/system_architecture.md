@@ -105,9 +105,9 @@ The ADC direction (whether more light gives a higher or lower value) depends on 
 
 ### 4.3 Ultrasonic
 - Ping every **60 ms** (HC-SR04 minimum cycle).
-- Echo pulse width is measured with TIM3 input capture (rising and falling edge) at a 1 µs tick; distance (cm) ≈ µs / 58.
+- Echo pulse width is measured with TIM3 input capture at a 1 µs tick; distance (cm) ≈ µs / 58. The channel waits for the rising edge, then the ISR switches it to falling (and back), so the edge type comes from the ISR state rather than a pin read. The state is reset before every ping.
 - At boot, average 10 pings of the empty doorway → **baseline**.
-- **Blocked** when distance < baseline − 15 cm for **2 pings in a row**. No echo (timeout ~25 ms) counts as "not blocked".
+- **Blocked** when distance < baseline − 15 cm for **2 pings in a row**. No echo (timeout 25 ms) counts as "not blocked". So does an echo width outside the HC-SR04's 2–400 cm range (116–23200 µs), which can only be a glitch.
 
 ### 4.4 Direction state machine
 ```
@@ -231,11 +231,14 @@ docs/    requirement.md, system_architecture.md (course PDF is gitignored)
 AI.md    shared instructions for AI assistants (CLAUDE.md / GEMINI.md point to it)
 ```
 
-## 10. CubeMX changes still to make
+## 10. CubeMX configuration
 
-The current `.ioc` only has USART2, LD2 and B1. Still to add:
-- ADC1 IN0 on PA0 (single conversion, software trigger)
-- TIM3 CH1 input capture on PB4, 1 MHz tick, both edges
+Done in `Embedded_Project.ioc`:
+- ADC1 IN0 on PA0 (single conversion, software trigger), sampling time **144 cycles**. The KY-018 output resistance is several kΩ, which is too high for short sampling times (3 cycles gave wrong, noisy readings).
+- TIM3 CH1 input capture on PB4, 1 MHz tick (prescaler 83), rising edge at init (the firmware switches between rising and falling at runtime), input filter **15** (fDTS/32, N=8, ~3 µs) to reject glitches on the ECHO line
 - GPIO outputs PB5 (`LASER_EN`) and PA8 (`US_TRIG`)
+- NVIC: TIM3 interrupt
+
+Still to add:
 - USART1 on PA9/PA10, 115200 8N1, RX interrupt enabled
-- NVIC: USART1 and TIM3 interrupts
+- NVIC: USART1 interrupt
