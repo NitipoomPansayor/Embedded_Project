@@ -1,0 +1,56 @@
+#pragma once
+// STM32 <-> ESP32 line protocol, ESP32 side (docs/system_architecture.md section 5).
+// ASCII lines ending in \n, \r ignored, at most 32 characters, unknown lines ignored.
+// Pure C++ (no Arduino), unit-tested with `pio test -e native`.
+
+#include <cstddef>
+#include <cstdint>
+
+namespace protocol {
+
+constexpr size_t kMaxLine = 32;
+constexpr uint16_t kValueMax = 10000;
+
+// Bytes -> lines.
+class LineAssembler {
+ public:
+  // Feed one byte. Returns true when `line` holds a complete, non-empty line.
+  bool push(char ch, char line[kMaxLine + 1]);
+
+ private:
+  char buf_[kMaxLine + 1] = {};
+  size_t len_ = 0;
+  bool overflow_ = false;
+};
+
+enum class Reason : uint8_t { In, Out, Set, Btn, Sync };
+enum class ErrCode : uint8_t { Beam, Us };
+
+struct StmMessage {
+  enum class Type : uint8_t { Hello, Cnt, Err } type;
+  uint16_t count = 0;        // Cnt
+  Reason reason = Reason::Sync;  // Cnt
+  ErrCode err = ErrCode::Beam;   // Err
+};
+
+// STM32 -> ESP32: HELLO, CNT,<n>,<reason>, ERR,<code>. False for anything else.
+bool parseStm(const char* line, StmMessage* msg);
+
+// ESP32 -> STM32. Each ends with \n; returns the length (0 if it doesn't fit).
+size_t formatSet(char* out, size_t size, uint16_t count);
+size_t formatCap(char* out, size_t size, uint16_t capacity);
+size_t formatGet(char* out, size_t size);
+
+// "IN", "OUT", ... as written to Firebase `lastEvent`.
+const char* reasonName(Reason r);
+const char* errName(ErrCode e);
+
+// A whole number 0..kValueMax as Firebase returns it ("12", maybe with surrounding spaces or
+// quotes). False for null, negatives, fractions, text or out-of-range values.
+bool parseNumber(const char* text, uint16_t* value);
+
+// Reads the `value` of a `command` node JSON like {"type":"setCount","value":4}.
+// False if the JSON is null/empty, the type isn't setCount, or the value is invalid.
+bool parseCommandJson(const char* json, uint16_t* value);
+
+}  // namespace protocol
