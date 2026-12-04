@@ -1,4 +1,5 @@
 #include "app_main.h"
+#include "main.h"
 #include <stdio.h>
 
 /* Throwaway diagnostic test for today's sensor wiring: prints raw LDR + ultrasonic
@@ -15,11 +16,10 @@ extern UART_HandleTypeDef huart2;
 #define PRINT_INTERVAL_MS  1000U
 #define US_TRIG_PULSE_US   10U
 #define US_ECHO_TIMEOUT_MS 30U
-#define US_ECHO_GPIO_Port  GPIOB
-#define US_ECHO_Pin        GPIO_PIN_4
 
 static volatile uint32_t ic_rising_capture = 0;
 static volatile uint32_t ic_pulse_width_us = 0;
+static volatile uint8_t ic_waiting_for_falling = 0;
 static volatile uint8_t ic_echo_ready = 0;
 
 static uint32_t last_print_tick = 0;
@@ -46,19 +46,39 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *htim)
 {
   if (htim->Instance == TIM3 && htim->Channel == HAL_TIM_ACTIVE_CHANNEL_1)
   {
+    /* The channel listens for one edge at a time (rising, then falling) instead of
+       both edges, so the edge type is known from our state, not from re-reading the
+       pin after the fact (a glitch could make that read wrong and pair a falling
+       edge with a stale rising capture from an earlier ping). */
     uint32_t capture = HAL_TIM_ReadCapturedValue(htim, TIM_CHANNEL_1);
-    if (HAL_GPIO_ReadPin(US_ECHO_GPIO_Port, US_ECHO_Pin) == GPIO_PIN_SET)
+    if (!ic_waiting_for_falling)
     {
       ic_rising_capture = capture;
+      ic_waiting_for_falling = 1;
+      __HAL_TIM_SET_CAPTUREPOLARITY(htim, TIM_CHANNEL_1, TIM_INPUTCHANNELPOLARITY_FALLING);
     }
     else
     {
       /* Truncating a 32-bit subtraction of two 16-bit timer captures to uint16_t
          correctly handles counter wraparound between the rising and falling edge. */
       ic_pulse_width_us = (uint16_t)(capture - ic_rising_capture);
+      ic_waiting_for_falling = 0;
       ic_echo_ready = 1;
+      __HAL_TIM_SET_CAPTUREPOLARITY(htim, TIM_CHANNEL_1, TIM_INPUTCHANNELPOLARITY_RISING);
     }
   }
+}
+
+/* Reset the capture state machine before each ping, so a pulse left half-measured
+   by an earlier timeout can't leak into this measurement. */
+static void echo_capture_rearm(void)
+{
+  HAL_NVIC_DisableIRQ(TIM3_IRQn);
+  ic_waiting_for_falling = 0;
+  ic_echo_ready = 0;
+  __HAL_TIM_SET_CAPTUREPOLARITY(&htim3, TIM_CHANNEL_1, TIM_INPUTCHANNELPOLARITY_RISING);
+  __HAL_TIM_CLEAR_FLAG(&htim3, TIM_FLAG_CC1 | TIM_FLAG_CC1OF);
+  HAL_NVIC_EnableIRQ(TIM3_IRQn);
 }
 
 static uint16_t read_ldr_raw(void)
@@ -77,7 +97,7 @@ static int32_t ping_ultrasonic_cm(void)
 {
   uint32_t start = HAL_GetTick();
 
-  ic_echo_ready = 0;
+  echo_capture_rearm();
   HAL_GPIO_WritePin(US_TRIG_GPIO_Port, US_TRIG_Pin, GPIO_PIN_SET);
   delay_us(US_TRIG_PULSE_US);
   HAL_GPIO_WritePin(US_TRIG_GPIO_Port, US_TRIG_Pin, GPIO_PIN_RESET);
