@@ -68,7 +68,9 @@ class Bridge {
 
   bool restorePending_ = false;    // HELLO received, SET not sent yet
   bool restoreInFlight_ = false;
-  uint32_t restoreRetryAtMs_ = 0;
+  // Retry waits use "failed at" + elapsed time (unsigned, wrap-safe), never absolute deadlines.
+  bool restoreRetryWaiting_ = false;
+  uint32_t restoreFailedMs_ = 0;
 
   bool haveCapacity_ = false;
   uint16_t capacity_ = 0;
@@ -81,11 +83,19 @@ class Bridge {
   bool havePending_ = false;
   uint16_t pendingCount_ = 0;
   protocol::Reason pendingReason_ = protocol::Reason::Sync;
+  uint32_t pendingSeq_ = 0;        // +1 for every CNT taken: identifies the exact event
   bool pendingClearsCommand_ = false;
   bool writeInFlight_ = false;
   uint16_t inFlightCount_ = 0;
+  uint32_t inFlightSeq_ = 0;
   bool inFlightClears_ = false;
-  uint32_t writeRetryAtMs_ = 0;
+  bool writeRetryWaiting_ = false;
+  uint32_t writeFailedMs_ = 0;
+
+  // The count Firebase is known to hold (last successful write, or the restored value), so an
+  // unchanged heartbeat (CNT,<n>,SYNC) doesn't rewrite lastEvent/updatedAt every 10 s.
+  bool haveSynced_ = false;
+  uint16_t syncedCount_ = 0;
 
   bool lastSeenWritten_ = false;
   uint32_t lastSeenMs_ = 0;

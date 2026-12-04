@@ -93,6 +93,9 @@ void test_command_json() {
   TEST_ASSERT_FALSE(parseCommandJson("{\"type\":\"setCount\",\"value\":4.5}", &v));
   TEST_ASSERT_FALSE(parseCommandJson("{\"type\":\"setCount\",\"value\":10001}", &v));
   TEST_ASSERT_FALSE(parseCommandJson("{\"type\":\"setCount\",\"value\":\"4\"}", &v));
+  // Review #5: pretty-printed JSON with a tab after the value
+  TEST_ASSERT_TRUE(parseCommandJson("{\n\t\"type\": \"setCount\",\n\t\"value\": 9\t\n}", &v));
+  TEST_ASSERT_EQUAL(9, v);
 }
 
 void test_parse_number() {
@@ -110,6 +113,20 @@ void test_parse_number() {
   TEST_ASSERT_FALSE(parseNumber(nullptr, &v));
 }
 
+// Review #3: only "null" means "new room"; anything unexpected is a failed read, never SET,0.
+void test_restore_value() {
+  uint16_t c = 99;
+  TEST_ASSERT_TRUE(parseRestoreValue("12", &c) == RestoreValue::Count);
+  TEST_ASSERT_EQUAL(12, c);
+  TEST_ASSERT_TRUE(parseRestoreValue("0", &c) == RestoreValue::Count);
+  TEST_ASSERT_EQUAL(0, c);
+  TEST_ASSERT_TRUE(parseRestoreValue("null", &c) == RestoreValue::Missing);
+  TEST_ASSERT_TRUE(parseRestoreValue(" null\r\n", &c) == RestoreValue::Missing);
+  const char* bad[] = {"", "nullx", "abc", "-1", "2.5", "10001", "{\"error\":\"x\"}", "<html>"};
+  for (const char* s : bad) TEST_ASSERT_TRUE_MESSAGE(parseRestoreValue(s, &c) == RestoreValue::Invalid, s);
+  TEST_ASSERT_TRUE(parseRestoreValue(nullptr, &c) == RestoreValue::Invalid);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_assembler);
@@ -118,5 +135,6 @@ int main() {
   RUN_TEST(test_format);
   RUN_TEST(test_command_json);
   RUN_TEST(test_parse_number);
+  RUN_TEST(test_restore_value);
   return UNITY_END();
 }

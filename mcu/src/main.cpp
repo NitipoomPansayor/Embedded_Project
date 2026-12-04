@@ -91,8 +91,18 @@ static void onFirebaseResult(AsyncResult& result) {
 
   if (task == "restore") {
     uint16_t count = 0;
-    bool exists = protocol::parseNumber(result.c_str(), &count);
-    gate.onRestoreCount(exists, count);
+    switch (protocol::parseRestoreValue(result.c_str(), &count)) {
+      case protocol::RestoreValue::Count:
+        gate.onRestoreCount(true, count);
+        break;
+      case protocol::RestoreValue::Missing:  // new room: no count yet
+        gate.onRestoreCount(false, 0);
+        break;
+      case protocol::RestoreValue::Invalid:  // never reset the room to 0 on a glitch: retry
+        Serial.printf("restore: unexpected reply \"%s\", retrying\n", result.c_str());
+        gate.onRestoreFailed(millis());
+        break;
+    }
   } else if (task == "count") {
     gate.onCountWritten(true, millis());
   } else if (task == "commandGet") {

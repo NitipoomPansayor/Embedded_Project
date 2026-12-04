@@ -135,6 +135,18 @@ bool parseNumber(const char* text, uint16_t* value) {
   return parseValue(p, n, value);
 }
 
+RestoreValue parseRestoreValue(const char* payload, uint16_t* count) {
+  if (!payload) return RestoreValue::Invalid;
+  const char* p = payload;
+  while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+  if (strncmp(p, "null", 4) == 0) {
+    const char* rest = p + 4;
+    while (*rest == ' ' || *rest == '\t' || *rest == '\r' || *rest == '\n') rest++;
+    if (*rest == '\0') return RestoreValue::Missing;
+  }
+  return parseNumber(payload, count) ? RestoreValue::Count : RestoreValue::Invalid;
+}
+
 bool parseCommandJson(const char* json, uint16_t* value) {
   if (!json) return false;
   const char* type = findValue(json, "type");
@@ -144,7 +156,8 @@ bool parseCommandJson(const char* json, uint16_t* value) {
   size_t n = 0;
   while (v[n] >= '0' && v[n] <= '9') n++;
   // The number must end there (no "4.5", no "-1"; "-" fails the digit loop with n == 0).
-  if (v[n] != '\0' && v[n] != ',' && v[n] != '}' && v[n] != ' ' && v[n] != '\n' && v[n] != '\r') {
+  if (v[n] != '\0' && v[n] != ',' && v[n] != '}' && v[n] != ' ' && v[n] != '\t' && v[n] != '\n' &&
+      v[n] != '\r') {
     return false;
   }
   return parseValue(v, n, value);

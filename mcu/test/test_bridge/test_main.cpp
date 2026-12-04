@@ -199,6 +199,82 @@ void test_unknown_lines_change_nothing() {
   TEST_ASSERT_EQUAL(0, io.lastSeen);  // junk doesn't prove the STM32 is alive
 }
 
+// Review #1: the STM32's 10 s heartbeat must not rewrite lastEvent/updatedAt when nothing changed.
+void test_unchanged_heartbeat_is_not_written() {
+  FakeIO io;
+  Bridge b(io);
+  b.onFirebaseReady(true, 0);
+  b.onStmLine("CNT,5,IN", 100);
+  b.onCountWritten(true, 150);
+  b.onStmLine("CNT,5,SYNC", 10100);
+  b.tick(10100);
+  b.onStmLine("CNT,5,SYNC", 20100);
+  b.tick(20100);
+  TEST_ASSERT_EQUAL(1, io.writes.size());  // only the IN
+  TEST_ASSERT_TRUE(b.stmAlive(20100));     // the heartbeat still proves the STM32 is alive
+  b.onStmLine("CNT,6,SYNC", 30100);        // a heartbeat with a different count is a change
+  TEST_ASSERT_EQUAL(2, io.writes.size());
+  TEST_ASSERT_EQUAL(6, io.writes[1].count);
+}
+
+void test_first_heartbeat_after_esp32_boot_is_written() {
+  FakeIO io;
+  Bridge b(io);
+  b.onFirebaseReady(true, 0);            // sends GET
+  b.onStmLine("CNT,3,SYNC", 100);        // reply: we don't know what Firebase has, so write it
+  TEST_ASSERT_EQUAL(1, io.writes.size());
+}
+
+void test_heartbeat_after_restore_is_not_written() {
+  FakeIO io;
+  Bridge b(io);
+  b.onFirebaseReady(true, 0);
+  b.onStmLine("HELLO", 100);
+  b.onRestoreCount(true, 4);             // Firebase already has 4
+  b.onStmLine("CNT,4,SET", 200);
+  size_t afterSet = io.writes.size();
+  b.onCountWritten(true, 250);
+  b.onStmLine("CNT,4,SYNC", 10200);
+  TEST_ASSERT_EQUAL(afterSet, io.writes.size());
+}
+
+// Review #2: a newer event with the same count value must not be dropped by an older write's ack.
+void test_same_count_newer_event_is_not_dropped() {
+  FakeIO io;
+  Bridge b(io);
+  b.onFirebaseReady(true, 0);
+  b.onStmLine("CNT,5,IN", 100);   // write of 5/IN in flight
+  b.onStmLine("CNT,6,IN", 120);
+  b.onStmLine("CNT,5,OUT", 140);  // back to 5, but a different event
+  b.onCountWritten(true, 200);    // ack for 5/IN
+  TEST_ASSERT_TRUE(b.hasUnsentCount());
+  b.tick(210);
+  TEST_ASSERT_EQUAL(2, io.writes.size());
+  TEST_ASSERT_EQUAL(5, io.writes[1].count);
+  TEST_ASSERT_TRUE(io.writes[1].reason == Reason::Out);
+}
+
+// Review #4: millis() past 2^31 (24.8 days) must not stall writes or restores.
+void test_works_after_24_days_uptime() {
+  FakeIO io;
+  Bridge b(io);
+  const uint32_t t = 0x80000100u;
+  b.onFirebaseReady(true, t);
+  b.onStmLine("CNT,1,IN", t + 100);
+  TEST_ASSERT_EQUAL(1, io.writes.size());
+  b.onCountWritten(false, t + 200);       // a failed write is still retried after kRetryMs
+  b.tick(t + 300);
+  TEST_ASSERT_EQUAL(1, io.writes.size());
+  b.tick(t + 200 + bridge::kRetryMs);
+  TEST_ASSERT_EQUAL(2, io.writes.size());
+  b.onStmLine("HELLO", t + 3000);
+  b.onRestoreFailed(t + 3100);
+  b.tick(t + 3200);
+  TEST_ASSERT_EQUAL(1, io.reads);
+  b.tick(t + 3100 + bridge::kRetryMs);
+  TEST_ASSERT_EQUAL(2, io.reads);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_counts_are_written);
@@ -213,5 +289,10 @@ int main() {
   RUN_TEST(test_newer_count_during_write_is_sent_next);
   RUN_TEST(test_last_seen_only_while_stm32_alive);
   RUN_TEST(test_unknown_lines_change_nothing);
+  RUN_TEST(test_unchanged_heartbeat_is_not_written);
+  RUN_TEST(test_first_heartbeat_after_esp32_boot_is_written);
+  RUN_TEST(test_heartbeat_after_restore_is_not_written);
+  RUN_TEST(test_same_count_newer_event_is_not_dropped);
+  RUN_TEST(test_works_after_24_days_uptime);
   return UNITY_END();
 }

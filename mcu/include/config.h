@@ -8,5 +8,6 @@
 #define STM_UART_BAUD 115200
 
 #define LOG_BAUD 115200               // USB serial log (pio device monitor)
-#define WIFI_RETRY_MS 10000           // try to reconnect WiFi this often while it is down
+#define WIFI_RETRY_MS 20000           // restart the WiFi connect this often while it is down
+                                      // (long enough for a slow campus DHCP to finish)
 #define STATUS_LOG_MS 60000           // one status line on the log every minute

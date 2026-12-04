@@ -51,15 +51,23 @@ void Bridge::onStmLine(const char* line, uint32_t nowMs) {
         io_.log("count ignored: restore after STM32 boot not done yet");
         break;
       }
-      havePending_ = true;
-      pendingCount_ = msg.count;
-      pendingReason_ = msg.reason;
       // CNT,<value>,SET confirms an admin correction: write it and delete `command` together.
       // Sticky until a write carrying it succeeds, even if newer counts arrive meanwhile.
       if (commandPending_ && msg.reason == Reason::Set && msg.count == commandValue_) {
         pendingClearsCommand_ = true;
         commandPending_ = false;
       }
+      // A heartbeat only matters if its count differs from what Firebase has (or is about to
+      // get). `updatedAt` means "last count change", and the heartbeat already kept stmAlive().
+      if (msg.reason == Reason::Sync && !pendingClearsCommand_) {
+        bool sameAsPending = havePending_ && pendingCount_ == msg.count;
+        bool sameAsFirebase = !havePending_ && haveSynced_ && syncedCount_ == msg.count;
+        if (sameAsPending || sameAsFirebase) break;
+      }
+      havePending_ = true;
+      pendingCount_ = msg.count;
+      pendingReason_ = msg.reason;
+      pendingSeq_++;
       flushCount(nowMs);
       break;
 
@@ -109,7 +117,10 @@ void Bridge::onCommand(bool present, uint16_t value, uint32_t nowMs) {
 
 void Bridge::onRestoreCount(bool exists, uint16_t count) {
   restoreInFlight_ = false;
+  restoreRetryWaiting_ = false;
   restorePending_ = false;
+  haveSynced_ = exists;
+  syncedCount_ = count;
   // A room without a count yet starts at 0.
   sendSet(exists ? count : 0);
   sendCap();
@@ -117,27 +128,34 @@ void Bridge::onRestoreCount(bool exists, uint16_t count) {
 
 void Bridge::onRestoreFailed(uint32_t nowMs) {
   restoreInFlight_ = false;
-  restoreRetryAtMs_ = nowMs + kRetryMs;
+  restoreRetryWaiting_ = true;
+  restoreFailedMs_ = nowMs;
 }
 
 void Bridge::onCountWritten(bool ok, uint32_t nowMs) {
   writeInFlight_ = false;
   if (!ok) {
-    writeRetryAtMs_ = nowMs + kRetryMs;
+    writeRetryWaiting_ = true;
+    writeFailedMs_ = nowMs;
     return;
   }
+  haveSynced_ = true;
+  syncedCount_ = inFlightCount_;
   if (inFlightClears_) pendingClearsCommand_ = false;
-  // Done, unless a newer count arrived while this write was in flight.
-  if (havePending_ && pendingCount_ == inFlightCount_ && !pendingClearsCommand_) {
+  // Done, unless a newer event arrived while this write was in flight. Compare the event, not
+  // the count: 5/IN in flight, then 6/IN and 5/OUT must still write 5/OUT.
+  if (havePending_ && pendingSeq_ == inFlightSeq_ && !pendingClearsCommand_) {
     havePending_ = false;
   }
 }
 
 void Bridge::flushCount(uint32_t nowMs) {
   if (!havePending_ || !firebaseReady_ || writeInFlight_) return;
-  if (static_cast<int32_t>(nowMs - writeRetryAtMs_) < 0) return;
+  if (writeRetryWaiting_ && (nowMs - writeFailedMs_) < kRetryMs) return;
+  writeRetryWaiting_ = false;
   writeInFlight_ = true;
   inFlightCount_ = pendingCount_;
+  inFlightSeq_ = pendingSeq_;
   inFlightClears_ = pendingClearsCommand_;
   io_.writeCount(pendingCount_, pendingReason_, inFlightClears_);
 }
@@ -148,7 +166,8 @@ void Bridge::tick(uint32_t nowMs) {
     sendSet(commandValue_);
   }
   if (firebaseReady_ && restorePending_ && !restoreInFlight_ &&
-      static_cast<int32_t>(nowMs - restoreRetryAtMs_) >= 0) {
+      (!restoreRetryWaiting_ || (nowMs - restoreFailedMs_) >= kRetryMs)) {
+    restoreRetryWaiting_ = false;
     requestRestore();
   }
   flushCount(nowMs);

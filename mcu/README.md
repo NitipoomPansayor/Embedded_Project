@@ -31,8 +31,8 @@ Both sides are 3.3 V, so wire them directly. Flash and read the log through the 
 
 ## What it does
 
-- **STM32 → cloud:** each `CNT,<n>,<reason>` becomes one update of `count`, `lastEvent` and `updatedAt` (server time). While WiFi or Firebase is down, the latest count is kept and written when the connection is back.
-- **STM32 reboot:** on `HELLO` it reads the room's `count` and answers `SET,<n>` plus `CAP,<capacity>`. If `HELLO` arrives before Firebase is ready (both boards powered up together), it answers as soon as Firebase is ready, and until then it does **not** write the STM32's counts, so a fresh 0 can't overwrite the real count.
+- **STM32 → cloud:** each `CNT,<n>,<reason>` becomes one update of `count`, `lastEvent` and `updatedAt` (server time). The 10 s heartbeat (`CNT,<n>,SYNC`) is only written if the count differs from Firebase's. While WiFi or Firebase is down, the latest count is kept and written when the connection is back.
+- **STM32 reboot:** on `HELLO` it reads the room's `count` and answers `SET,<n>` plus `CAP,<capacity>`. A missing count (new room) gives `SET,0`; an unexpected reply is retried instead. If `HELLO` arrives before Firebase is ready (both boards powered up together), it answers as soon as Firebase is ready, and until then it does **not** write the STM32's counts, so a fresh 0 can't overwrite the real count.
 - **ESP32 reboot:** once Firebase is ready it sends `CAP` and `GET`, and the STM32 answers with its current count.
 - **Admin correction:** a new `command` sends `SET,<n>`, repeated every 5 s until the STM32 confirms with `CNT,<n>,SET`. Then the count is written and `command` deleted in the same update.
 - **Capacity:** every change of `capacity` is forwarded as `CAP,<n>`.

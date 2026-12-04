@@ -49,6 +49,14 @@ const char* errName(ErrCode e);
 // quotes). False for null, negatives, fractions, text or out-of-range values.
 bool parseNumber(const char* text, uint16_t* value);
 
+// The reply to reading /rooms/<id>/count when the STM32 asks for a restore.
+enum class RestoreValue : uint8_t {
+  Count,    // a valid count: restore it
+  Missing,  // "null": the room has no count yet, start at 0
+  Invalid   // anything else (empty, garbage, out of range): treat as a failed read and retry
+};
+RestoreValue parseRestoreValue(const char* payload, uint16_t* count);
+
 // Reads the `value` of a `command` node JSON like {"type":"setCount","value":4}.
 // False if the JSON is null/empty, the type isn't setCount, or the value is invalid.
 bool parseCommandJson(const char* json, uint16_t* value);
