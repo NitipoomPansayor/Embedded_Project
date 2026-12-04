@@ -5,17 +5,17 @@
 /* Throwaway diagnostic test for today's sensor wiring: prints raw LDR + ultrasonic
    readings over USART2 every second. Not the real beam.c/ultrasonic.c modules. */
 
-/* hadc1/htim3 and LASER_EN_Pin/US_TRIG_Pin only exist after CubeMX regenerates
-   main.c/main.h for ADC1 (PA0), TIM3 CH1 input capture (PB4) and the PB5/PA8
-   GPIO labels (see docs/system_architecture.md §10) — this file won't build
-   until that CubeMX step is done. */
+/* Uses the CubeMX setup in docs/system_architecture.md §10: ADC1 on PA0 (LDR),
+   TIM3 CH1 input capture on PB4 (echo), PB5 LASER_EN and PA8 US_TRIG. */
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim3;
 extern UART_HandleTypeDef huart2;
 
 #define PRINT_INTERVAL_MS  1000U
 #define US_TRIG_PULSE_US   10U
-#define US_ECHO_TIMEOUT_MS 30U
+#define US_ECHO_TIMEOUT_MS 25U   /* HC-SR04 max range 400 cm = 23.2 ms echo */
+#define US_ECHO_MIN_US     116U  /* 2 cm: HC-SR04 minimum range */
+#define US_ECHO_MAX_US     23200U /* 400 cm: HC-SR04 maximum range */
 
 static volatile uint32_t ic_rising_capture = 0;
 static volatile uint32_t ic_pulse_width_us = 0;
@@ -110,7 +110,14 @@ static int32_t ping_ultrasonic_cm(void)
   {
     return -1;
   }
-  return (int32_t)(ic_pulse_width_us / 58U);
+  /* The input filter only rejects glitches up to ~3 µs. A longer spike can still look like
+     an echo, so treat widths outside the HC-SR04's 2-400 cm range as no echo. */
+  uint32_t width_us = ic_pulse_width_us;
+  if (width_us < US_ECHO_MIN_US || width_us > US_ECHO_MAX_US)
+  {
+    return -1;
+  }
+  return (int32_t)(width_us / 58U);
 }
 
 void app_init(void)
