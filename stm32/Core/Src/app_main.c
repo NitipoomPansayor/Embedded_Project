@@ -1,153 +1,319 @@
 #include "app_main.h"
+#include "app_config.h"
+#include "beam.h"
+#include "counter.h"
+#include "debug_log.h"
+#include "link.h"
+#include "link_uart.h"
 #include "main.h"
-#include <stdio.h>
+#include "ultrasonic.h"
 
-/* Throwaway diagnostic test for today's sensor wiring: prints raw LDR + ultrasonic
-   readings over USART2 every second. Not the real beam.c/ultrasonic.c modules. */
+/* People counting gate: scheduling and glue (docs/system_architecture.md section 4).
+   Everything runs from app_loop() on HAL_GetTick() timestamps; nothing blocks for long. */
 
-/* Uses the CubeMX setup in docs/system_architecture.md §10: ADC1 on PA0 (LDR),
-   TIM3 CH1 input capture on PB4 (echo), PB5 LASER_EN and PA8 US_TRIG. */
-extern ADC_HandleTypeDef hadc1;
-extern TIM_HandleTypeDef htim3;
-extern UART_HandleTypeDef huart2;
-
-#define PRINT_INTERVAL_MS  1000U
-#define US_TRIG_PULSE_US   10U
-#define US_ECHO_TIMEOUT_MS 25U   /* HC-SR04 max range 400 cm = 23.2 ms echo */
-#define US_ECHO_MIN_US     116U  /* 2 cm: HC-SR04 minimum range */
-#define US_ECHO_MAX_US     23200U /* 400 cm: HC-SR04 maximum range */
-
-static volatile uint32_t ic_rising_capture = 0;
-static volatile uint32_t ic_pulse_width_us = 0;
-static volatile uint8_t ic_waiting_for_falling = 0;
-static volatile uint8_t ic_echo_ready = 0;
-
-static uint32_t last_print_tick = 0;
-
-/* HAL_GetTick() only has 1ms resolution; the HC-SR04 trigger pulse needs ~10us,
-   so use the DWT cycle counter for a finer busy-wait delay. */
-static void dwt_delay_init(void)
+typedef enum
 {
-  CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
-  DWT->CYCCNT = 0;
-  DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+  APP_CALIBRATING,   /* boot: measuring the beam levels and the ultrasonic baseline */
+  APP_WAIT_RESTORE,  /* boot: sending HELLO, waiting up to HELLO_WINDOW_MS for SET */
+  APP_RUNNING
+} app_phase_t;
+
+static app_phase_t phase;
+static counter_t counter;
+static link_rx_t link_rx;
+
+static uint32_t phase_start_ms;
+static uint32_t last_hello_ms;
+static uint32_t last_heartbeat_ms;
+static uint32_t last_trace_ms;
+
+static bool err_beam_active;
+static bool err_us_active;
+static uint32_t err_beam_ms;
+static uint32_t err_us_ms;
+
+static bool button_stable_pressed;
+static bool button_raw_last;
+static uint32_t button_change_ms;
+
+/* A SET arrived before HELLO was even sent (e.g. during calibration): no need to wait for one. */
+static bool count_restored;
+
+static uint32_t last_link_check_ms;
+static uint32_t reported_rx_dropped;
+static uint32_t reported_rx_errors;
+
+/* ---- ESP32 link ---- */
+
+static void send_cnt(link_reason_t reason)
+{
+  char line[LINK_MAX_LINE + 2u];
+  size_t len = link_fmt_cnt(line, sizeof line, counter_count(&counter), reason);
+  link_uart_send(line, len);
 }
 
-static void delay_us(uint32_t us)
+static void send_hello(void)
 {
-  uint32_t start = DWT->CYCCNT;
-  uint32_t ticks = us * (HAL_RCC_GetHCLKFreq() / 1000000U);
-  while ((DWT->CYCCNT - start) < ticks)
+  char line[LINK_MAX_LINE + 2u];
+  link_uart_send(line, link_fmt_hello(line, sizeof line));
+}
+
+static void send_err(link_err_t code)
+{
+  char line[LINK_MAX_LINE + 2u];
+  link_uart_send(line, link_fmt_err(line, sizeof line, code));
+}
+
+static void handle_message(const link_msg_t *msg)
+{
+  switch (msg->type)
   {
+    case LINK_MSG_SET:
+      counter_set(&counter, msg->value);
+      send_cnt(LINK_REASON_SET);
+      if (phase != APP_RUNNING)
+      {
+        debug_log("count restored to %u", counter_count(&counter));
+        count_restored = true;
+      }
+      if (phase == APP_WAIT_RESTORE)
+      {
+        phase = APP_RUNNING;
+        last_heartbeat_ms = HAL_GetTick();
+      }
+      break;
+    case LINK_MSG_CAP:
+      counter_set_capacity(&counter, msg->value);
+      debug_log("capacity %u", msg->value);
+      break;
+    case LINK_MSG_GET:
+      /* Before RUNNING the count may still be the boot 0, waiting for a restore: answering
+         would let the ESP32 overwrite the real count in Firebase. The ESP32 gets our HELLO
+         instead and restores us. */
+      if (phase == APP_RUNNING)
+      {
+        send_cnt(LINK_REASON_SYNC);
+      }
+      else
+      {
+        debug_log("GET ignored: still booting");
+      }
+      break;
   }
 }
 
-void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *htim)
+static void poll_link(void)
 {
-  if (htim->Instance == TIM3 && htim->Channel == HAL_TIM_ACTIVE_CHANNEL_1)
+  char ch;
+  char line[LINK_MAX_LINE + 1u];
+  while (link_uart_read(&ch))
   {
-    /* The channel listens for one edge at a time (rising, then falling) instead of
-       both edges, so the edge type is known from our state, not from re-reading the
-       pin after the fact (a glitch could make that read wrong and pair a falling
-       edge with a stale rising capture from an earlier ping). */
-    uint32_t capture = HAL_TIM_ReadCapturedValue(htim, TIM_CHANNEL_1);
-    if (!ic_waiting_for_falling)
+    if (!link_rx_push(&link_rx, ch, line))
     {
-      ic_rising_capture = capture;
-      ic_waiting_for_falling = 1;
-      __HAL_TIM_SET_CAPTUREPOLARITY(htim, TIM_CHANNEL_1, TIM_INPUTCHANNELPOLARITY_FALLING);
+      continue;
+    }
+    link_msg_t msg;
+    if (link_parse(line, &msg))
+    {
+      debug_log("<< %s", line);
+      handle_message(&msg);
     }
     else
     {
-      /* Truncating a 32-bit subtraction of two 16-bit timer captures to uint16_t
-         correctly handles counter wraparound between the rising and falling edge. */
-      ic_pulse_width_us = (uint16_t)(capture - ic_rising_capture);
-      ic_waiting_for_falling = 0;
-      ic_echo_ready = 1;
-      __HAL_TIM_SET_CAPTUREPOLARITY(htim, TIM_CHANNEL_1, TIM_INPUTCHANNELPOLARITY_RISING);
+      debug_log("<< %s (ignored)", line);
     }
   }
 }
 
-/* Reset the capture state machine before each ping, so a pulse left half-measured
-   by an earlier timeout can't leak into this measurement. */
-static void echo_capture_rearm(void)
+/* ---- B1 reset button (FR-8). Its EXTI line is not enabled in NVIC, so it is polled. ---- */
+
+static void poll_button(uint32_t now_ms)
 {
-  HAL_NVIC_DisableIRQ(TIM3_IRQn);
-  ic_waiting_for_falling = 0;
-  ic_echo_ready = 0;
-  __HAL_TIM_SET_CAPTUREPOLARITY(&htim3, TIM_CHANNEL_1, TIM_INPUTCHANNELPOLARITY_RISING);
-  __HAL_TIM_CLEAR_FLAG(&htim3, TIM_FLAG_CC1 | TIM_FLAG_CC1OF);
-  HAL_NVIC_EnableIRQ(TIM3_IRQn);
+  bool raw = HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin) == GPIO_PIN_RESET; /* pressed = low */
+  if (raw != button_raw_last)
+  {
+    button_raw_last = raw;
+    button_change_ms = now_ms;
+    return;
+  }
+  if (raw != button_stable_pressed && (now_ms - button_change_ms) >= BUTTON_DEBOUNCE_MS)
+  {
+    button_stable_pressed = raw;
+    if (raw && phase == APP_RUNNING)
+    {
+      counter_set(&counter, 0);
+      debug_log("B1: count reset");
+      send_cnt(LINK_REASON_BTN);
+    }
+  }
 }
 
-static uint16_t read_ldr_raw(void)
+/* ---- Sensor faults: ERR,<code> when a fault starts and every ERR_REPEAT_MS while it lasts ---- */
+
+static void report_fault(bool fault, bool *active, uint32_t *last_ms, link_err_t code, uint32_t now_ms)
 {
-  uint16_t value = 0;
-  HAL_ADC_Start(&hadc1);
-  if (HAL_ADC_PollForConversion(&hadc1, 10) == HAL_OK)
+  if (fault && (!*active || (now_ms - *last_ms) >= ERR_REPEAT_MS))
   {
-    value = (uint16_t)HAL_ADC_GetValue(&hadc1);
+    send_err(code);
+    *last_ms = now_ms;
   }
-  HAL_ADC_Stop(&hadc1);
-  return value;
+  else if (!fault && *active)
+  {
+    debug_log("%s fault cleared", code == LINK_ERR_BEAM ? "beam" : "ultrasonic");
+  }
+  *active = fault;
 }
 
-static int32_t ping_ultrasonic_cm(void)
+/* ---- Debug trace ---- */
+
+static void trace(uint32_t now_ms)
 {
-  uint32_t start = HAL_GetTick();
-
-  echo_capture_rearm();
-  HAL_GPIO_WritePin(US_TRIG_GPIO_Port, US_TRIG_Pin, GPIO_PIN_SET);
-  delay_us(US_TRIG_PULSE_US);
-  HAL_GPIO_WritePin(US_TRIG_GPIO_Port, US_TRIG_Pin, GPIO_PIN_RESET);
-
-  while (!ic_echo_ready && (HAL_GetTick() - start) < US_ECHO_TIMEOUT_MS)
+#if APP_DEBUG_TRACE
+  if ((now_ms - last_trace_ms) < TRACE_PERIOD_MS)
   {
+    return;
   }
-
-  if (!ic_echo_ready)
-  {
-    return -1;
-  }
-  /* The input filter only rejects glitches up to ~3 µs. A longer spike can still look like
-     an echo, so treat widths outside the HC-SR04's 2-400 cm range as no echo. */
-  uint32_t width_us = ic_pulse_width_us;
-  if (width_us < US_ECHO_MIN_US || width_us > US_ECHO_MAX_US)
-  {
-    return -1;
-  }
-  return (int32_t)(width_us / 58U);
+  last_trace_ms = now_ms;
+  debug_log("ldr=%u lit=%u amb=%u %s | us=%ldcm base=%u %s | %s n=%u/%u",
+            beam_last_raw(), beam_lit(), beam_ambient(),
+            beam_misaligned() ? "MISALIGNED" : (beam_blocked() ? "BLOCKED" : "clear"),
+            (long)us_last_cm(), us_baseline_cm(),
+            us_error() ? "NO-ECHO" : (us_blocked() ? "BLOCKED" : "clear"),
+            counter_state_name(counter.state), counter_count(&counter), counter.capacity);
+#else
+  (void)now_ms;
+#endif
 }
+
+/* ---- ESP32 link health: report lost bytes / receive errors (bad wiring, missing ground) ---- */
+
+static void check_link_health(uint32_t now_ms)
+{
+  if ((now_ms - last_link_check_ms) < 1000u)
+  {
+    return;
+  }
+  last_link_check_ms = now_ms;
+  uint32_t dropped = link_uart_dropped();
+  uint32_t errors = link_uart_errors();
+  if (dropped != reported_rx_dropped || errors != reported_rx_errors)
+  {
+    debug_log("link: %lu bytes dropped, %lu receive errors so far (check TX/RX/GND wiring)",
+              (unsigned long)dropped, (unsigned long)errors);
+    reported_rx_dropped = dropped;
+    reported_rx_errors = errors;
+  }
+}
+
+/* ---- Main ---- */
 
 void app_init(void)
 {
-  dwt_delay_init();
-  HAL_GPIO_WritePin(LASER_EN_GPIO_Port, LASER_EN_Pin, GPIO_PIN_SET);
-  HAL_TIM_IC_Start_IT(&htim3, TIM_CHANNEL_1);
-  last_print_tick = HAL_GetTick();
+  uint32_t now = HAL_GetTick();
+  debug_log("people counting gate: booting, calibrating sensors (keep the doorway clear)");
+  counter_init(&counter, 0);
+  count_restored = false;
+  last_link_check_ms = now;
+  link_rx_init(&link_rx);
+  link_uart_init();
+  beam_init(now);
+  us_init(now);
+  HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
+  button_raw_last = false;
+  button_stable_pressed = false;
+  phase = APP_CALIBRATING;
+  phase_start_ms = now;
+  last_trace_ms = now;
 }
 
 void app_loop(void)
 {
-  if ((HAL_GetTick() - last_print_tick) < PRINT_INTERVAL_MS)
-  {
-    return;
-  }
-  last_print_tick = HAL_GetTick();
+  uint32_t now = HAL_GetTick();
 
-  uint16_t ldr_raw = read_ldr_raw();
-  int32_t us_cm = ping_ultrasonic_cm();
+  beam_update(now);
+  us_update(now);
+  poll_link();
+  poll_button(now);
 
-  char line[48];
-  int len;
-  if (us_cm >= 0)
+  switch (phase)
   {
-    len = snprintf(line, sizeof(line), "LDR=%u US=%ldcm\r\n", ldr_raw, (long)us_cm);
+    case APP_CALIBRATING:
+      if (beam_ready() && (us_ready() || us_error()))
+      {
+        debug_log("calibrated: lit=%u ambient=%u%s, baseline=%ucm%s", beam_lit(), beam_ambient(),
+                  beam_misaligned() ? " (MISALIGNED)" : "", us_baseline_cm(),
+                  us_error() ? " (NO ECHO)" : "");
+        if (count_restored)
+        {
+          phase = APP_RUNNING; /* already got SET during calibration: skip the HELLO wait */
+          last_heartbeat_ms = now;
+        }
+        else
+        {
+          phase = APP_WAIT_RESTORE;
+          phase_start_ms = now;
+          last_hello_ms = now - HELLO_PERIOD_MS; /* first HELLO right away */
+        }
+      }
+      break;
+
+    case APP_WAIT_RESTORE:
+      if ((now - phase_start_ms) >= HELLO_WINDOW_MS)
+      {
+        debug_log("no SET from the ESP32: starting at %u", counter_count(&counter));
+        phase = APP_RUNNING;
+        last_heartbeat_ms = now;
+      }
+      else if ((now - last_hello_ms) >= HELLO_PERIOD_MS)
+      {
+        last_hello_ms = now;
+        send_hello();
+      }
+      break;
+
+    case APP_RUNNING:
+    default:
+    {
+      report_fault(beam_misaligned(), &err_beam_active, &err_beam_ms, LINK_ERR_BEAM, now);
+      report_fault(us_error(), &err_us_active, &err_us_ms, LINK_ERR_US, now);
+
+      /* Count only while both sensors can be trusted. */
+      if (beam_ready() && !beam_misaligned() && us_ready())
+      {
+        switch (counter_update(&counter, beam_blocked(), us_blocked(), now))
+        {
+          case COUNTER_EV_IN:
+            debug_log("IN -> %u", counter_count(&counter));
+            send_cnt(LINK_REASON_IN);
+            break;
+          case COUNTER_EV_OUT:
+            debug_log("OUT -> %u", counter_count(&counter));
+            send_cnt(LINK_REASON_OUT);
+            break;
+          case COUNTER_EV_OUT_AT_ZERO:
+            debug_log("OUT ignored: count is already 0");
+            break;
+          case COUNTER_EV_TIMEOUT:
+            debug_log("ignored: second sensor did not trigger within %u ms", (unsigned)DIR_TIMEOUT_MS);
+            break;
+          case COUNTER_EV_NONE:
+          default:
+            break;
+        }
+      }
+
+      if ((now - last_heartbeat_ms) >= HEARTBEAT_MS)
+      {
+        last_heartbeat_ms = now;
+        send_cnt(LINK_REASON_SYNC);
+      }
+      break;
+    }
   }
-  else
-  {
-    len = snprintf(line, sizeof(line), "LDR=%u US=timeout\r\n", ldr_raw);
-  }
-  HAL_UART_Transmit(&huart2, (uint8_t *)line, (uint16_t)len, 100);
+
+  /* LD2 on while the room is full (FR-7) */
+  HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, counter_is_full(&counter) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+
+  check_link_health(now);
+  trace(now);
 }

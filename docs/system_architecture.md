@@ -85,29 +85,38 @@ CubeMX-generated files stay as they are; our code goes in **USER CODE** blocks a
 
 | File (in `stm32/Core/Src`, header in `Core/Inc`) | Job | Depends on HAL? |
 | ------------------------------------------------- | --- | --------------- |
-| `app_main.c` | `app_init()` / `app_loop()` called from `main.c` USER CODE blocks; scheduling | yes |
-| `beam.c` | Laser on/off cycle, ADC read, adaptive threshold → `beam_blocked()` | yes |
-| `ultrasonic.c` | Trigger pulse, echo capture, baseline → `us_blocked()` | yes |
-| `counter.c` | Direction state machine and count (pure logic) | **no**, so it can be unit-tested on a PC |
-| `link.c` | UART line protocol: parse and format messages (pure logic + thin UART glue) | parsing: no |
+| `app_main.c` | `app_init()` / `app_loop()` called from `main.c` USER CODE blocks: boot sequence, scheduling, protocol handling, B1 reset (polled, 50 ms debounce), LD2, `ERR` reporting, debug trace | yes |
+| `app_config.h` | Every tunable (timings, thresholds, margins) in one place | no |
+| `beam.c` | Laser on/off cycle, ADC read, lit/ambient levels → `beam_blocked()`, `beam_misaligned()` | yes |
+| `ultrasonic.c` | Non-blocking ping, echo capture ISR, baseline → `us_blocked()`, `us_error()` | yes |
+| `sensor_logic.c` | Threshold, debounce, running-average and baseline math, and the beam tracker (all of the beam's run-time decisions), used by `beam.c` / `ultrasonic.c` | **no** |
+| `counter.c` | Direction state machine and count | **no** |
+| `link.c` | Line protocol: assemble received bytes into lines, parse `SET`/`CAP`/`GET`, format `HELLO`/`CNT`/`ERR` | **no** |
+| `link_uart.c` | USART1 transport: RX interrupt into a 128-byte ring buffer, blocking TX (≤ 3 ms a line), mirrors every line to the debug log | yes |
+| `debug_log.c` | `debug_log()` printf-style lines to USART2 | yes |
 
 Rules: no `HAL_Delay` in the main loop (use `HAL_GetTick()` timestamps); keep interrupt handlers short; no dynamic memory.
+
+The HAL-free modules are unit-tested on a PC: `stm32/tests/run_tests.sh` (needs a native `gcc`, e.g. MSYS2 on Windows).
+
+Debug log (USART2, ST-LINK virtual COM port, 115200): boot and calibration results, every count event, every protocol line (`>> CNT,5,IN`, `<< SET,4`), and with `APP_DEBUG_TRACE` a sensor line every 500 ms (raw LDR, lit, ambient, distance, baseline, state machine state, count/capacity).
 
 ### 4.2 Beam sensor (laser + LDR)
 - The laser is **on** by default.
 - Every **2 s**, the STM32 turns the laser **off for ~100 ms** and reads the LDR. This is the **ambient** level.
-- With the laser on, the reading with an unbroken beam is the **lit** level.
-- Threshold = midpoint between ambient and lit. The beam counts as **blocked** when the reading moves past the threshold for **2 samples in a row** (sample every 10 ms).
-- If lit and ambient are too close (the laser is misaligned), send `ERR,BEAM` and stop counting until it recovers.
-- Detection pauses during the 100 ms "off" window. A person blocks the beam for well over 100 ms, so this is safe.
+- With the laser on, the reading with an unbroken beam is the **lit** level. It starts as the average of 8 samples at boot, then follows unbroken-beam readings as a slow running average (weight 1/16), so it tracks slow drift without learning a blocked beam.
+- Threshold = midpoint between ambient and lit. The beam counts as **blocked** when the reading moves past the threshold for **2 samples in a row** (sample every 10 ms); it clears the same way.
+- If lit and ambient are less than `BEAM_MIN_GAP` (200 ADC counts, **tune on the hardware**) apart, the laser is misaligned: send `ERR,BEAM` (and every 10 s while it lasts) and stop counting until it recovers.
+- Detection pauses during the 100 ms "off" window and for 60 ms after the laser comes back on (the LDR is slow to rise). The blocked state holds its last value meanwhile. The off window never starts while the beam is blocked, not even on the first (not yet debounced) blocked sample, so it can't cut into a crossing.
+- **Stuck recovery:** if the beam stays "blocked" for more than **4 s** (`BEAM_STUCK_MS`, longer than any crossing), the room light has most likely changed so the unbroken beam now reads past the old midpoint (e.g. lights switched off). The STM32 then re-measures ambient anyway and re-learns the lit level from scratch. If someone really stands in the beam, the new gap comes out too small: the beam reports misaligned (`ERR,BEAM`, counting paused) and recovers within about half a second once they step away.
 
 The ADC direction (whether more light gives a higher or lower value) depends on the KY-018 wiring **(verify)**. Use the difference |lit − ambient| so the code works either way.
 
 ### 4.3 Ultrasonic
-- Ping every **60 ms** (HC-SR04 minimum cycle).
-- Echo pulse width is measured with TIM3 input capture at a 1 µs tick; distance (cm) ≈ µs / 58. The channel waits for the rising edge, then the ISR switches it to falling (and back), so the edge type comes from the ISR state rather than a pin read. The state is reset before every ping.
-- At boot, average 10 pings of the empty doorway → **baseline**.
-- **Blocked** when distance < baseline − 15 cm for **2 pings in a row**. No echo (timeout 25 ms) counts as "not blocked". So does an echo width outside the HC-SR04's 2–400 cm range (116–23200 µs), which can only be a glitch.
+- Ping every **60 ms** (HC-SR04 minimum cycle). Non-blocking: one loop pass sends the 10 µs trigger, later passes pick up the echo or give up after the timeout.
+- Echo pulse width is measured with TIM3 input capture at a 1 µs tick; distance (cm) ≈ µs / 58. The channel waits for the rising edge, then the ISR switches it to falling (and back), so the edge type comes from the ISR state rather than a pin read. The state is reset before every ping, and once a ping has its echo the ISR ignores further edges (a second echo or a glitch) until the next ping.
+- At boot, average 10 pings of the empty doorway → **baseline**. If fewer than 5 of them have an echo, send `ERR,US` (and every 10 s) and retry every 5 s; counting waits for a baseline.
+- **Blocked** when distance < baseline − 15 cm for **2 pings in a row**. No echo (timeout 25 ms) counts as "not blocked". So does an echo width outside the HC-SR04’s 2–400 cm range (116–23200 µs), which can only be a glitch.
 
 ### 4.4 Direction state machine
 ```
@@ -128,8 +137,9 @@ The ADC direction (whether more light gives a higher or lower value) depends on 
 
 ### 4.5 Boot sequence
 1. Init peripherals, laser on, measure ultrasonic baseline and the beam levels.
-2. Send `HELLO` every 1 s for up to **5 s**, waiting for `SET` (restored count). Counting is paused in this window.
+2. Send `HELLO` every 1 s for up to **5 s**, waiting for `SET` (restored count). Counting is paused in this window. If a `SET` already arrived during step 1, skip this wait.
 3. If `SET` arrives, use it. Otherwise start at 0.
+   Until counting starts, `GET` is ignored: the count may still be the boot 0, and answering would let the ESP32 overwrite the real count in Firebase.
 4. Start counting. Send `CNT,<n>,SYNC` every 10 s as a heartbeat.
 
 ## 5. STM32 ↔ ESP32 protocol
@@ -237,8 +247,7 @@ Done in `Embedded_Project.ioc`:
 - ADC1 IN0 on PA0 (single conversion, software trigger), sampling time **144 cycles**. The KY-018 output resistance is several kΩ, which is too high for short sampling times (3 cycles gave wrong, noisy readings).
 - TIM3 CH1 input capture on PB4, 1 MHz tick (prescaler 83), rising edge at init (the firmware switches between rising and falling at runtime), input filter **15** (fDTS/32, N=8, ~3 µs) to reject glitches on the ECHO line
 - GPIO outputs PB5 (`LASER_EN`) and PA8 (`US_TRIG`)
-- NVIC: TIM3 interrupt
+- USART1 on PA9 (`ESP_TX`) / PA10 (`ESP_RX`), 115200 8N1, for the ESP32 link
+- NVIC: TIM3 and USART1 interrupts
 
-Still to add:
-- USART1 on PA9/PA10, 115200 8N1, RX interrupt enabled
-- NVIC: USART1 interrupt
+B1's EXTI line is **not** enabled in NVIC; the firmware polls B1 (fine for a reset button).
