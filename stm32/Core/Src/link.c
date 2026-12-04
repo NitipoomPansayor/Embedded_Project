@@ -73,6 +73,12 @@ bool link_parse(const char *line, link_msg_t *msg)
     msg->type = LINK_MSG_CAP;
     return true;
   }
+  if (strncmp(line, "ROOM,", 5) == 0 && parse_value(line + 5, &msg->value) && msg->value >= 1u &&
+      msg->value <= 9u)
+  {
+    msg->type = LINK_MSG_ROOM;
+    return true;
+  }
   return false;
 }
 
@@ -100,4 +106,26 @@ size_t link_fmt_cnt(char *out, size_t size, uint16_t count, link_reason_t reason
 size_t link_fmt_err(char *out, size_t size, link_err_t code)
 {
   return clamp_len(snprintf(out, size, "ERR,%s\n", code == LINK_ERR_BEAM ? "BEAM" : "US"), size);
+}
+
+size_t link_fmt_next(char *out, size_t size)
+{
+  return clamp_len(snprintf(out, size, "NEXT\n"), size);
+}
+
+size_t link_fmt_sns(char *out, size_t size, uint16_t ldr, char ldr_state, int32_t cm, char us_state)
+{
+  if (cm < -1)
+  {
+    cm = -1;
+  }
+  if (cm > 999)
+  {
+    cm = 999;
+  }
+  if (ldr > 4095u)
+  {
+    ldr = 4095u;
+  }
+  return clamp_len(snprintf(out, size, "SNS,%u,%c,%ld,%c\n", (unsigned)ldr, ldr_state, (long)cm, us_state), size);
 }

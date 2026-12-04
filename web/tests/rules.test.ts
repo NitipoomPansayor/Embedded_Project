@@ -31,9 +31,11 @@ beforeEach(async () => {
   await env.withSecurityRulesDisabled(async (ctx) => {
     await ctx.database().ref().set({
       admins: { [ADMIN]: true },
-      devices: { [DEVICE]: 'room-101', [OTHER_DEVICE]: 'room-202' },
+      // A device lists the rooms it may write: one gate can count several rooms (B1 switches).
+      devices: { [DEVICE]: { 'room-101': true, 'room-102': true }, [OTHER_DEVICE]: { 'room-202': true } },
       rooms: {
         'room-101': { name: 'Room 101', capacity: 3, count: 1 },
+        'room-102': { name: 'Room 102', capacity: 5, count: 0 },
         'room-202': { name: 'Room 202', capacity: 0, count: 0 },
       },
     })
@@ -134,6 +136,46 @@ describe('device', () => {
   })
   it('cannot delete the room', async () => {
     await assertFails(db(DEVICE).ref('rooms/room-101').remove())
+  })
+  it('can write every room it lists, and only those', async () => {
+    await assertSucceeds(db(DEVICE).ref('rooms/room-102').update({ count: 3, lastEvent: 'IN', updatedAt: SERVER_TIME }))
+    await assertSucceeds(db(DEVICE).ref('rooms/room-102/lastSeen').set(SERVER_TIME))
+    await assertFails(db(DEVICE).ref('rooms/room-202/lastSeen').set(SERVER_TIME))
+  })
+})
+
+describe('sensor status', () => {
+  const good = { ldr: 3000, ldrState: 'clear', us: 30, usState: 'clear', at: SERVER_TIME }
+
+  it('anyone can read it', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.database().ref('rooms/room-101/sensors').set({ ...good, at: 1 })
+    })
+    await assertSucceeds(db().ref('rooms/room-101/sensors').get())
+  })
+  it('the device writes it for each of its rooms', async () => {
+    await assertSucceeds(db(DEVICE).ref('rooms/room-101/sensors').set(good))
+    await assertSucceeds(db(DEVICE).ref('rooms/room-102/sensors').set({ ...good, ldrState: 'blocked', us: -1, usState: 'noecho' }))
+  })
+  it('but not for another room', async () => {
+    await assertFails(db(DEVICE).ref('rooms/room-202/sensors').set(good))
+  })
+  it('admins and others cannot write it', async () => {
+    await assertFails(db(ADMIN).ref('rooms/room-101/sensors').set(good))
+    await assertFails(db().ref('rooms/room-101/sensors').set(good))
+    await assertFails(db(STRANGER).ref('rooms/room-101/sensors').set(good))
+  })
+  it('rejects bad values', async () => {
+    const bad = [
+      { ...good, ldr: 5000 },
+      { ...good, ldr: 1.5 },
+      { ...good, ldrState: 'dark' },
+      { ...good, us: -2 },
+      { ...good, usState: 'misaligned' },
+      { ...good, extra: 1 },
+      { ldr: 3000, ldrState: 'clear' },
+    ]
+    for (const value of bad) await assertFails(db(DEVICE).ref('rooms/room-101/sensors').set(value))
   })
 })
 

@@ -1,6 +1,7 @@
 #include "app_main.h"
 #include "app_config.h"
 #include "beam.h"
+#include "button.h"
 #include "counter.h"
 #include "debug_log.h"
 #include "link.h"
@@ -32,9 +33,22 @@ static bool err_us_active;
 static uint32_t err_beam_ms;
 static uint32_t err_us_ms;
 
-static bool button_stable_pressed;
-static bool button_raw_last;
-static uint32_t button_change_ms;
+static button_t button;
+
+/* Room switching (B1 short press -> NEXT): counting pauses until the new room's SET arrives. */
+static bool switching;
+static uint32_t switch_start_ms;
+static uint16_t room_number; /* from ROOM,<k>; 0 = not told yet */
+
+/* LD2 blinks room_number times after a switch, then goes back to the "full" indicator. */
+static uint8_t blink_phases;
+static bool blink_on;
+static uint32_t blink_last_ms;
+
+/* Sensor snapshot to the ESP32 (SNS) for the dashboard */
+static uint32_t last_sns_ms;
+static char sns_ldr_state;
+static char sns_us_state;
 
 /* A SET arrived before HELLO was even sent (e.g. during calibration): no need to wait for one. */
 static bool count_restored;
@@ -64,6 +78,19 @@ static void send_err(link_err_t code)
   link_uart_send(line, link_fmt_err(line, sizeof line, code));
 }
 
+static void send_next(void)
+{
+  char line[LINK_MAX_LINE + 2u];
+  link_uart_send(line, link_fmt_next(line, sizeof line));
+}
+
+static void start_blink(uint16_t times, uint32_t now_ms)
+{
+  blink_phases = (uint8_t)(2u * (times > 9u ? 9u : times)); /* on + off per blink */
+  blink_on = true;
+  blink_last_ms = now_ms;
+}
+
 static void handle_message(const link_msg_t *msg)
 {
   switch (msg->type)
@@ -71,6 +98,12 @@ static void handle_message(const link_msg_t *msg)
     case LINK_MSG_SET:
       counter_set(&counter, msg->value);
       send_cnt(LINK_REASON_SET);
+      if (switching)
+      {
+        switching = false;
+        debug_log("room %u: count is %u, counting resumes", room_number, counter_count(&counter));
+        last_heartbeat_ms = HAL_GetTick();
+      }
       if (phase != APP_RUNNING)
       {
         debug_log("count restored to %u", counter_count(&counter));
@@ -99,6 +132,11 @@ static void handle_message(const link_msg_t *msg)
         debug_log("GET ignored: still booting");
       }
       break;
+    case LINK_MSG_ROOM:
+      room_number = msg->value;
+      debug_log("now counting room %u of the ESP32's list", room_number);
+      start_blink(room_number, HAL_GetTick());
+      break;
   }
 }
 
@@ -125,27 +163,67 @@ static void poll_link(void)
   }
 }
 
-/* ---- B1 reset button (FR-8). Its EXTI line is not enabled in NVIC, so it is polled. ---- */
+/* ---- B1 (FR-8): short press = next room, hold BUTTON_LONG_MS = reset the count.
+        Its EXTI line is not enabled in NVIC, so it is polled. ---- */
 
 static void poll_button(uint32_t now_ms)
 {
   bool raw = HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin) == GPIO_PIN_RESET; /* pressed = low */
-  if (raw != button_raw_last)
+  button_event_t ev = button_update(&button, raw, now_ms);
+  if (ev == BUTTON_EV_NONE || phase != APP_RUNNING)
   {
-    button_raw_last = raw;
-    button_change_ms = now_ms;
     return;
   }
-  if (raw != button_stable_pressed && (now_ms - button_change_ms) >= BUTTON_DEBOUNCE_MS)
+  if (ev == BUTTON_EV_LONG)
   {
-    button_stable_pressed = raw;
-    if (raw && phase == APP_RUNNING)
-    {
-      counter_set(&counter, 0);
-      debug_log("B1: count reset");
-      send_cnt(LINK_REASON_BTN);
-    }
+    counter_set(&counter, 0);
+    debug_log("B1 held: count reset");
+    send_cnt(LINK_REASON_BTN);
   }
+  else if (!switching)
+  {
+    debug_log("B1: switching to the next room");
+    send_next();
+    switching = true;
+    switch_start_ms = now_ms;
+  }
+}
+
+/* ---- Sensor snapshot for the dashboard: every SNS_PERIOD_MS and on any status change ---- */
+
+static void send_sensors(uint32_t now_ms)
+{
+  char ldr_state = beam_misaligned() ? LINK_SNS_MISALIGNED : (beam_blocked() ? LINK_SNS_BLOCKED : LINK_SNS_CLEAR);
+  char us_state = (us_error() || !us_ready()) ? LINK_SNS_NOECHO : (us_blocked() ? LINK_SNS_BLOCKED : LINK_SNS_CLEAR);
+  bool changed = ldr_state != sns_ldr_state || us_state != sns_us_state;
+  if (!changed && (now_ms - last_sns_ms) < SNS_PERIOD_MS)
+  {
+    return;
+  }
+  last_sns_ms = now_ms;
+  sns_ldr_state = ldr_state;
+  sns_us_state = us_state;
+  char line[LINK_MAX_LINE + 2u];
+  size_t len = link_fmt_sns(line, sizeof line, beam_last_raw(), ldr_state, us_last_cm(), us_state);
+  link_uart_send_quiet(line, len); /* not mirrored: the trace line already shows these values */
+}
+
+/* ---- LD2: room-number blinks after a switch, otherwise on while the room is full (FR-7) ---- */
+
+static void update_led(uint32_t now_ms)
+{
+  if (blink_phases > 0u)
+  {
+    if ((now_ms - blink_last_ms) >= ROOM_BLINK_MS)
+    {
+      blink_last_ms = now_ms;
+      blink_phases--;
+      blink_on = !blink_on;
+    }
+    HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, (blink_phases > 0u && blink_on) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    return;
+  }
+  HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, counter_is_full(&counter) ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }
 
 /* ---- Sensor faults: ERR,<code> when a fault starts and every ERR_REPEAT_MS while it lasts ---- */
@@ -174,12 +252,13 @@ static void trace(uint32_t now_ms)
     return;
   }
   last_trace_ms = now_ms;
-  debug_log("ldr=%u lit=%u amb=%u %s | us=%ldcm base=%u %s | %s n=%u/%u",
+  debug_log("ldr=%u lit=%u amb=%u %s | us=%ldcm base=%u %s | %s n=%u/%u room=%u",
             beam_last_raw(), beam_lit(), beam_ambient(),
             beam_misaligned() ? "MISALIGNED" : (beam_blocked() ? "BLOCKED" : "clear"),
             (long)us_last_cm(), us_baseline_cm(),
             us_error() ? "NO-ECHO" : (us_blocked() ? "BLOCKED" : "clear"),
-            counter_state_name(counter.state), counter_count(&counter), counter.capacity);
+            switching ? "switching" : counter_state_name(counter.state), counter_count(&counter),
+            counter.capacity, room_number);
 #else
   (void)now_ms;
 #endif
@@ -219,8 +298,13 @@ void app_init(void)
   beam_init(now);
   us_init(now);
   HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
-  button_raw_last = false;
-  button_stable_pressed = false;
+  button_init(&button);
+  switching = false;
+  room_number = 0;
+  blink_phases = 0;
+  last_sns_ms = now;
+  sns_ldr_state = '?';
+  sns_us_state = '?';
   phase = APP_CALIBRATING;
   phase_start_ms = now;
   last_trace_ms = now;
@@ -282,6 +366,20 @@ void app_loop(void)
       report_fault(beam_misaligned(), &err_beam_active, &err_beam_ms, LINK_ERR_BEAM, now);
       report_fault(us_error(), &err_us_active, &err_us_ms, LINK_ERR_US, now);
 
+      if (switching)
+      {
+        /* Waiting for the new room's SET: don't count or send the old room's count. */
+        if ((now - switch_start_ms) >= SWITCH_TIMEOUT_MS)
+        {
+          switching = false;
+          last_heartbeat_ms = now;
+          debug_log("no reply to NEXT (ESP32 offline?): staying on the current room");
+        }
+        break;
+      }
+
+      send_sensors(now);
+
       /* Count only while both sensors can be trusted. */
       if (beam_ready() && !beam_misaligned() && us_ready())
       {
@@ -316,9 +414,7 @@ void app_loop(void)
     }
   }
 
-  /* LD2 on while the room is full (FR-7) */
-  HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, counter_is_full(&counter) ? GPIO_PIN_SET : GPIO_PIN_RESET);
-
+  update_led(now);
   check_link_health(now);
   trace(now);
 }

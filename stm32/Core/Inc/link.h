@@ -29,7 +29,8 @@ typedef enum
 {
   LINK_MSG_SET, /* SET,<n>: set the count (restore after boot, or admin correction) */
   LINK_MSG_CAP, /* CAP,<n>: room capacity, 0 = not set */
-  LINK_MSG_GET  /* GET: reply with CNT,<n>,SYNC */
+  LINK_MSG_GET, /* GET: reply with CNT,<n>,SYNC */
+  LINK_MSG_ROOM /* ROOM,<k>: the gate now counts the k-th room (1-9) of the ESP32's list */
 } link_msg_type_t;
 
 typedef struct
@@ -60,5 +61,15 @@ typedef enum
 size_t link_fmt_hello(char *out, size_t size);
 size_t link_fmt_cnt(char *out, size_t size, uint16_t count, link_reason_t reason);
 size_t link_fmt_err(char *out, size_t size, link_err_t code);
+/* NEXT: B1 short press, switch the gate to the next room. */
+size_t link_fmt_next(char *out, size_t size);
+
+/* Sensor states in a SNS line. */
+#define LINK_SNS_CLEAR      'C'
+#define LINK_SNS_BLOCKED    'B'
+#define LINK_SNS_MISALIGNED 'M' /* beam only */
+#define LINK_SNS_NOECHO     'E' /* ultrasonic only */
+/* SNS,<ldr>,<ldr state>,<cm>,<us state>: sensor snapshot for the dashboard. cm = -1: no echo. */
+size_t link_fmt_sns(char *out, size_t size, uint16_t ldr, char ldr_state, int32_t cm, char us_state);
 
 #endif /* LINK_H */
