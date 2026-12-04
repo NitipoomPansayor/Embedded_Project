@@ -42,8 +42,9 @@ Read these before making design decisions:
 ## ESP32 rules (`mcu/`)
 
 - PlatformIO project. Pin library versions in `platformio.ini`.
-- Commands: `pio run` (build), `pio run -t upload` (flash), `pio device monitor` (serial log).
+- Commands: `pio run` (build), `pio run -t upload` (flash), `pio device monitor` (serial log), `pio test -e native` (unit tests on the PC).
 - Non-blocking loop: WiFi/Firebase reconnects must not stop UART handling.
+- Keep decisions in `lib/bridge` and protocol code in `lib/protocol` free of Arduino code so they stay unit-testable; `src/main.cpp` is wiring only. Add a test when you change them.
 
 ## Web rules (`web/`)
 

@@ -63,7 +63,7 @@
 | Reset count | PC13 | — | EXTI13 | On-board B1 (already configured) |
 | SWD | PA13 / PA14 / PB3 | — | SYS | Keep free |
 
-ESP32-S3 side: UART1 on **GPIO17 (TX) / GPIO18 (RX)** **(verify against your board's pinout)**. 3.3 V logic on both sides, so wire them directly: STM32 TX → ESP32 RX, STM32 RX ← ESP32 TX, and **connect the grounds**.
+ESP32-S3 side: UART1 (`Serial1`) on **GPIO17 (TX) / GPIO18 (RX)**, set in `mcu/include/config.h`. 3.3 V logic on both sides, so wire them directly: STM32 TX → ESP32 RX, STM32 RX ← ESP32 TX, and **connect the grounds**.
 
 ### 3.3 Power
 - **Development:** both boards on USB. The NUCLEO's 5 V pin can feed the HC-SR04 and the laser.
@@ -171,13 +171,17 @@ STM32: CNT,5,SYNC
 
 - Settings in `mcu/include/secrets.h` (gitignored), copied from `secrets.example.h`: WiFi SSID/password, Firebase API key, database URL, device account email/password, `ROOM_ID`.
 - Signs in with its own **device account**. Its uid is mapped to one room in `/devices`.
+- Board: generic ESP32-S3 with a 4 MB flash layout (works on any S3 module); flashed and logged through its UART/COM USB port. Library: FirebaseClient 2.2.13 (async, non-blocking).
 - On boot: connect WiFi + Firebase → send `CAP` and `GET` to the STM32 (the STM32 may still be running).
-- On `HELLO` from the STM32: read `/rooms/<ROOM_ID>/count` and reply `SET,<n>` (only in reply to `HELLO`).
-- On `CNT`: write `count`, `lastEvent`, `updatedAt` (server timestamp).
-- Every 20 s: write `lastSeen` (server timestamp).
-- Listens (stream) on `/rooms/<ROOM_ID>/capacity` → `CAP`, and on `/rooms/<ROOM_ID>/command` → `SET`. Once the STM32 confirms with `CNT,<n>,SET`, it writes the count and deletes `command`.
-- If WiFi/Firebase is down, it keeps the latest `CNT` and writes it after reconnecting.
-- Mirrors protocol traffic to its USB serial for debugging.
+- On `HELLO` from the STM32: read `/rooms/<ROOM_ID>/count` and reply `SET,<n>` and `CAP,<capacity>` (`SET` only in reply to `HELLO` or a `command`; only a `null` count, i.e. a new room, gets `SET,0`; any other unexpected reply counts as a failed read and is retried, never `SET,0`). If `HELLO` arrives before Firebase is ready (both boards powered on together, WiFi takes longer than the STM32's 5 s window), the ESP32 remembers it and replies once Firebase is ready. Until then it doesn't write the STM32's counts, so the STM32's fresh 0 can't overwrite the real count. People counted in that gap are lost (seconds, at boot).
+- On `CNT`: write `count`, `lastEvent`, `updatedAt` (server timestamp) in one update. A heartbeat (`CNT,<n>,SYNC`) is written only if `n` differs from the count Firebase already holds, so `updatedAt` stays "last count change" and the heartbeat costs no database write. (It still proves the STM32 is alive for `lastSeen`.)
+- Every 20 s: write `lastSeen` (server timestamp), **only while the STM32 has sent a line in the last 30 s** (its heartbeat is 10 s). So the website shows Offline when the gate itself is dead, not only when the ESP32 is.
+- Listens (stream) on `/rooms/<ROOM_ID>/capacity` → `CAP`, and on `/rooms/<ROOM_ID>/command` → `SET`, resent every 5 s until the STM32 confirms with `CNT,<n>,SET`. Then it writes the count and deletes `command` in the same update.
+- If WiFi/Firebase is down, it keeps the latest `CNT` and writes it after reconnecting. Failed reads/writes are retried after 2 s.
+- `ERR,<code>` from the STM32 is only logged (there is no error field in the data model yet).
+- Mirrors protocol traffic to its USB serial for debugging (`<< ` from the STM32, `>> ` to it), plus a status line every minute.
+- The decisions above live in `mcu/lib/bridge` (no Arduino code) and are unit-tested with `pio test -e native`.
+- Known gap: the TLS connection doesn't verify Firebase's certificate yet (`setInsecure()`); see `mcu/README.md`.
 
 ## 7. Firebase
 
