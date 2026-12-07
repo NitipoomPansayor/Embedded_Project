@@ -45,9 +45,20 @@ await dbRequest('', 'PUT', {
     'lab-204': { name: 'Lab 204', capacity: 30, count: 0, lastEvent: 'OUT', updatedAt: now - 3_600_000, lastSeen: now },
     'meeting-1': { name: 'Meeting room 1', capacity: 6, count: 6, lastEvent: 'IN', updatedAt: now - 95_000, lastSeen: now },
     library: { name: 'Library', capacity: 0, count: 14, lastEvent: 'IN', updatedAt: now - 40_000, lastSeen: now },
-    [OFFLINE_ROOM]: { name: 'Hall A', capacity: 120, count: 37, lastEvent: 'SYNC', updatedAt: now - 300_000, lastSeen: now - 300_000 },
+    // Stale sensors on an offline room: the card must not show them as live.
+    [OFFLINE_ROOM]: { name: 'Hall A', capacity: 120, count: 37, lastEvent: 'SYNC', updatedAt: now - 300_000, lastSeen: now - 300_000,
+      sensors: { ldr: 3010, ldrState: 'clear', us: 98, usState: 'clear', at: now - 300_000 } },
   },
 })
+const sensorsFor = {
+  // Room 101: someone walks through the beam now and then.
+  'room-101': (tick) => (tick % 4 === 0
+    ? { ldr: 1300 + Math.round(Math.random() * 60), ldrState: 'blocked', us: 41, usState: 'blocked' }
+    : { ldr: 70 + Math.round(Math.random() * 8), ldrState: 'clear', us: 98 + Math.round(Math.random() * 3), usState: 'clear' }),
+  'lab-204': () => ({ ldr: 2980 + Math.round(Math.random() * 40), ldrState: 'clear', us: -1, usState: 'noecho' }),
+  'meeting-1': () => ({ ldr: 2950 + Math.round(Math.random() * 40), ldrState: 'clear', us: 120, usState: 'clear' }),
+}
+let tick = 0
 console.log(`Seeded demo data. Admin sign-in: ${ADMIN.email} / ${ADMIN.password}`)
 
 async function deviceTick() {
@@ -63,7 +74,9 @@ async function deviceTick() {
       })
     }
     await dbRequest(`rooms/${id}/lastSeen`, 'PUT', SERVER_TIME)
+    if (sensorsFor[id]) await dbRequest(`rooms/${id}/sensors`, 'PUT', { ...sensorsFor[id](tick), at: SERVER_TIME })
   }
+  tick++
 }
 setInterval(() => deviceTick().catch((e) => console.error(e.message)), 2_000)
 

@@ -75,6 +75,39 @@ bool parseStm(const char* line, StmMessage* msg) {
     msg->err = line[4] == 'B' ? ErrCode::Beam : ErrCode::Us;
     return true;
   }
+  if (strcmp(line, "NEXT") == 0) {
+    msg->type = StmMessage::Type::Next;
+    return true;
+  }
+  if (strncmp(line, "SNS,", 4) == 0) {
+    // SNS,<ldr>,<C|B|M>,<cm>,<C|B|E>   cm may be -1 (no echo)
+    const char* p = line + 4;
+    const char* c1 = strchr(p, ',');
+    if (!c1) return false;
+    uint16_t ldr;
+    if (!parseValue(p, static_cast<size_t>(c1 - p), &ldr) || ldr > 4095) return false;
+    char ls = c1[1];
+    if ((ls != 'C' && ls != 'B' && ls != 'M') || c1[2] != ',') return false;
+    const char* cmStart = c1 + 3;
+    const char* c3 = strchr(cmStart, ',');
+    if (!c3) return false;
+    int16_t cm;
+    if (static_cast<size_t>(c3 - cmStart) == 2 && cmStart[0] == '-' && cmStart[1] == '1') {
+      cm = -1;
+    } else {
+      uint16_t v;
+      if (!parseValue(cmStart, static_cast<size_t>(c3 - cmStart), &v) || v > 999) return false;
+      cm = static_cast<int16_t>(v);
+    }
+    char us = c3[1];
+    if ((us != 'C' && us != 'B' && us != 'E') || c3[2] != '\0') return false;
+    msg->type = StmMessage::Type::Sns;
+    msg->sensors.ldr = ldr;
+    msg->sensors.ldrState = ls;
+    msg->sensors.cm = cm;
+    msg->sensors.usState = us;
+    return true;
+  }
   return false;
 }
 
@@ -94,6 +127,11 @@ size_t formatGet(char* out, size_t size) {
   return finish(snprintf(out, size, "GET\n"), size);
 }
 
+size_t formatRoom(char* out, size_t size, size_t k) {
+  if (k < 1 || k > 9) return 0;
+  return finish(snprintf(out, size, "ROOM,%u\n", static_cast<unsigned>(k)), size);
+}
+
 const char* reasonName(Reason r) {
   switch (r) {
     case Reason::In: return "IN";
@@ -107,6 +145,15 @@ const char* reasonName(Reason r) {
 
 const char* errName(ErrCode e) {
   return e == ErrCode::Beam ? "BEAM" : "US";
+}
+
+const char* sensorStateName(char state) {
+  switch (state) {
+    case 'B': return "blocked";
+    case 'M': return "misaligned";
+    case 'E': return "noecho";
+    default: return "clear";
+  }
 }
 
 // Finds `"key"` then skips whitespace and a colon; returns the start of the value or nullptr.

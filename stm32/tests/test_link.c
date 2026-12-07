@@ -104,8 +104,33 @@ static void format_messages(void)
   CHECK_STR(tiny, "CNT,");
 }
 
+static void room_next_and_sns(void)
+{
+  link_msg_t m;
+  CHECK(link_parse("ROOM,1", &m));
+  CHECK_EQ(m.type, LINK_MSG_ROOM);
+  CHECK_EQ(m.value, 1);
+  CHECK(link_parse("ROOM,3", &m));
+  CHECK_EQ(m.value, 3);
+  CHECK(!link_parse("ROOM,0", &m));
+  CHECK(!link_parse("ROOM,10", &m));
+  CHECK(!link_parse("ROOM,", &m));
+  CHECK(!link_parse("ROOM", &m));
+  char out[40];
+  CHECK_EQ(link_fmt_next(out, sizeof out), 5);
+  CHECK_STR(out, "NEXT\n");
+  link_fmt_sns(out, sizeof out, 3000, LINK_SNS_CLEAR, 30, LINK_SNS_CLEAR);
+  CHECK_STR(out, "SNS,3000,C,30,C\n");
+  link_fmt_sns(out, sizeof out, 70, LINK_SNS_BLOCKED, -1, LINK_SNS_NOECHO);
+  CHECK_STR(out, "SNS,70,B,-1,E\n");
+  CHECK(link_fmt_sns(out, sizeof out, 4095, LINK_SNS_MISALIGNED, 400, LINK_SNS_BLOCKED) <= LINK_MAX_LINE + 1u);
+  link_fmt_sns(out, sizeof out, 9999, LINK_SNS_CLEAR, -50, LINK_SNS_CLEAR); /* clamped */
+  CHECK_STR(out, "SNS,4095,C,-1,C\n");
+}
+
 void test_link(void)
 {
+  RUN(room_next_and_sns);
   RUN(rx_assembles_lines);
   RUN(rx_drops_overlong_lines);
   RUN(parse_valid_messages);

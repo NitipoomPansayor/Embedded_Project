@@ -1,6 +1,57 @@
 import { formatAgo, roomStatus } from '../lib/status'
-import type { Room } from '../lib/types'
+import type { Room, RoomSensors } from '../lib/types'
 import { StatusChip } from './StatusChip'
+
+const SENSOR_STATE = {
+  clear: { label: 'Clear', className: 'border border-line-strong text-empty-ink' },
+  blocked: { label: 'Blocked', className: 'bg-accent text-accent-ink' },
+  misaligned: { label: 'Misaligned', className: 'bg-full-bg text-full-ink' },
+  noecho: { label: 'No echo', className: 'bg-full-bg text-full-ink' },
+} as const
+
+function SensorCell({
+  label,
+  value,
+  state,
+}: {
+  label: string
+  value: string
+  state?: keyof typeof SENSOR_STATE
+}) {
+  const s = state ? SENSOR_STATE[state] : undefined
+  return (
+    <div className="min-w-0">
+      <div className="truncate text-[13px] text-muted">{label}</div>
+      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="text-[16px] font-medium whitespace-nowrap tabular-nums">{value}</span>
+        {s && (
+          <span className={`inline-flex h-6 shrink-0 items-center rounded-full px-2.5 text-[13px] font-medium ${s.className}`}>
+            {s.label}
+          </span>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Live LDR and ultrasonic readings. Only while the gate is online, so old values never look live. */
+function SensorRow({ sensors, live }: { sensors?: RoomSensors; live: boolean }) {
+  const show = live && sensors
+  return (
+    <div className="mt-5 grid grid-cols-2 gap-4 border-t border-line pt-4" aria-label="Sensors">
+      <SensorCell
+        label="Light (LDR)"
+        value={show ? String(sensors.ldr) : '—'}
+        state={show ? sensors.ldrState : undefined}
+      />
+      <SensorCell
+        label="Ultrasonic"
+        value={show ? (sensors.us < 0 ? 'no echo' : `${sensors.us} cm`) : '—'}
+        state={show ? sensors.usState : undefined}
+      />
+    </div>
+  )
+}
 
 const BAR_COLOUR = {
   empty: 'bg-transparent',
@@ -46,7 +97,9 @@ export function RoomCard({ room, now }: { room: Room; now: number }) {
         <div className={`h-full rounded-full ${BAR_COLOUR[status]}`} style={{ width: `${fill * 100}%` }} />
       </div>
 
-      <p className="mt-5 text-[13px] text-muted">
+      <SensorRow sensors={room.sensors} live={!offline} />
+
+      <p className="mt-4 text-[13px] text-muted">
         {offline
           ? room.lastSeen === undefined
             ? 'No data from the device yet'

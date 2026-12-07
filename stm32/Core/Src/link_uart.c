@@ -69,13 +69,18 @@ bool link_uart_read(char *ch)
   return true;
 }
 
-void link_uart_send(const char *line, size_t len)
+void link_uart_send_quiet(const char *line, size_t len)
 {
   /* 32 characters take ~2.8 ms at 115200; 10 ms covers it. */
   if (HAL_UART_Transmit(&huart1, (const uint8_t *)line, (uint16_t)len, 10) != HAL_OK)
   {
     debug_log("link: send failed");
   }
+}
+
+void link_uart_send(const char *line, size_t len)
+{
+  link_uart_send_quiet(line, len);
   /* Mirror without the trailing \n */
   debug_log(">> %.*s", (int)(len > 0 && line[len - 1] == '\n' ? len - 1 : len), line);
 }

@@ -14,6 +14,8 @@ void link_uart_init(void);
 bool link_uart_read(char *ch);
 /* Send one formatted line (ending in \n). */
 void link_uart_send(const char *line, size_t len);
+/* Same, but not mirrored to the debug log (for the 1 s SNS sensor snapshot). */
+void link_uart_send_quiet(const char *line, size_t len);
 /* Bytes lost because the ring buffer was full, and receive errors (overrun, noise, framing). */
 uint32_t link_uart_dropped(void);
 uint32_t link_uart_errors(void);
